@@ -34,7 +34,7 @@ provider "aws" {
 
 module "registry" {
   source  = "registry.infrahouse.com/infrahouse/registry/aws"
-  version = "1.0.0"
+  version = "2.0.0"
 
   providers = {
     aws = aws
@@ -166,7 +166,7 @@ Push a tag such as `1.0.0` and the workflow publishes version `1.0.0` of `exampl
 ```hcl
 module "key" {
   source  = "registry.example.com/example/key/aws"
-  version = "1.0.0"
+  version = "2.0.0"
 }
 ```
 
