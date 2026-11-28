@@ -35,3 +35,8 @@ output "bucket_name" {
   description = "Name of the S3 bucket used for the Terraform registry"
   value       = module.terraform-registry-bucket.bucket_name
 }
+
+output "replica_bucket_name" {
+  description = "Name of the bucket in replication_region that holds the replica of the module archives"
+  value       = module.terraform-registry-bucket.replica_bucket_name
+}
