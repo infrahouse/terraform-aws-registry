@@ -16,6 +16,10 @@ from tests.conftest import LOG
 # The module's default service_name. terraform-aws-ecs names the ECS cluster after it.
 SERVICE_NAME = "terraform-registry"
 
+# The test roots' environment. It isn't terraform-aws-ecs's default, "development", so the
+# tests can tell whether the module passes environment to the ECS module.
+ENVIRONMENT = "testing"
+
 
 def replica_region_for(aws_region: str) -> str:
     """
@@ -41,7 +45,8 @@ def prepare_registry_root(
     Make a test root module ready for ``terraform init``.
 
     Remove what an earlier run left, write ``terraform.tf`` with the AWS provider version, and
-    write ``terraform.tfvars`` with the network and the DNS zone from the pytest-infrahouse fixtures.
+    write ``terraform.tfvars`` with :data:`ENVIRONMENT`, and the network and the DNS zone from the
+    pytest-infrahouse fixtures.
     State files stay: ``terraform destroy`` from an earlier run needs them.
 
     :param terraform_dir: Path to the test root module.
@@ -76,6 +81,7 @@ def prepare_registry_root(
 
     tfvars = {
         "region": aws_region,
+        "environment": ENVIRONMENT,
         "zone_id": subzone["subzone_id"]["value"],
         "frontend_subnets": service_network["subnet_public_ids"]["value"],
         "backend_subnets": service_network["subnet_private_ids"]["value"],
