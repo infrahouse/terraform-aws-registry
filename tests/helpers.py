@@ -1,0 +1,107 @@
+"""
+Setup shared by the tests that deploy a registry: prepare a test root module
+and run Terraform in it.
+"""
+
+import json
+import os
+from os import path as osp
+from shutil import rmtree
+from subprocess import PIPE, STDOUT, CompletedProcess, run
+from textwrap import dedent
+from typing import Dict, Iterable, Optional
+
+from tests.conftest import LOG
+
+# The module's default service_name. terraform-aws-ecs names the ECS cluster after it.
+SERVICE_NAME = "terraform-registry"
+
+
+def prepare_registry_root(
+    terraform_dir: str,
+    aws_provider_version: str,
+    aws_region: str,
+    service_network: Dict,
+    subzone: Dict,
+    test_role_arn: Optional[str],
+    generated: Iterable[str] = (),
+    extra_tfvars: Optional[Dict] = None,
+) -> None:
+    """
+    Make a test root module ready for ``terraform init``.
+
+    Remove what an earlier run left, write ``terraform.tf`` with the AWS provider version, and
+    write ``terraform.tfvars`` with the network and the DNS zone from the pytest-infrahouse fixtures.
+    State files stay: ``terraform destroy`` from an earlier run needs them.
+
+    :param terraform_dir: Path to the test root module.
+    :param aws_provider_version: AWS provider version constraint.
+    :param aws_region: Region to deploy to.
+    :param service_network: Output of the ``service_network`` fixture.
+    :param subzone: Output of the ``subzone`` fixture.
+    :param test_role_arn: Role for Terraform to assume, if any.
+    :param generated: Names of other files the test writes into the root, to remove.
+    :param extra_tfvars: More variables for ``terraform.tfvars``.
+    """
+    for name in (".terraform", ".terraform.lock.hcl", *generated):
+        file_path = osp.join(terraform_dir, name)
+        if osp.isdir(file_path):
+            rmtree(file_path)
+        elif osp.isfile(file_path):
+            os.remove(file_path)
+
+    with open(osp.join(terraform_dir, "terraform.tf"), "w", encoding="utf-8") as fp:
+        fp.write(dedent(f"""\
+                terraform {{
+                  required_version = "~> 1.5"
+                  //noinspection HILUnresolvedReference
+                  required_providers {{
+                    aws = {{
+                      source  = "hashicorp/aws"
+                      version = "{aws_provider_version}"
+                    }}
+                  }}
+                }}
+                """))
+
+    tfvars = {
+        "region": aws_region,
+        "zone_id": subzone["subzone_id"]["value"],
+        "frontend_subnets": service_network["subnet_public_ids"]["value"],
+        "backend_subnets": service_network["subnet_private_ids"]["value"],
+        "role_arn": test_role_arn,
+        **(extra_tfvars or {}),
+    }
+    with open(osp.join(terraform_dir, "terraform.tfvars"), "w", encoding="utf-8") as fp:
+        # An HCL value accepts JSON syntax, so each value is written as JSON.
+        for name, value in tfvars.items():
+            if value is not None:
+                fp.write(f"{name} = {json.dumps(value)}\n")
+
+    # make lint runs terraform fmt -check -recursive, which also reads the generated files.
+    terraform(terraform_dir, "fmt", "terraform.tf", "terraform.tfvars")
+
+
+def terraform(terraform_dir: str, *args: str, check: bool = True) -> CompletedProcess:
+    """
+    Run a terraform subcommand, log its output and return the result.
+
+    :param terraform_dir: Path to the test root module.
+    :param args: Terraform subcommand and its arguments.
+    :param check: Raise if terraform exits with non-zero.
+    :return: The finished process; ``stdout`` holds stdout and stderr together.
+    :raise CalledProcessError: If ``check`` is true and terraform exits with non-zero.
+    """
+    LOG.info("terraform %s", " ".join(args))
+    result = run(
+        ["terraform", *args],
+        cwd=terraform_dir,
+        stdout=PIPE,
+        stderr=STDOUT,
+        text=True,
+        check=False,
+    )
+    LOG.info("%s", result.stdout)
+    if check:
+        result.check_returncode()
+    return result

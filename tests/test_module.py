@@ -1,8 +1,6 @@
 import json
 import time
-from os import path as osp, remove
-from shutil import rmtree
-from textwrap import dedent
+from os import path as osp
 from typing import Dict, List
 
 import pytest
@@ -12,9 +10,8 @@ from pytest_infrahouse import terraform_apply
 from tests.conftest import (
     LOG,
 )
+from tests.helpers import SERVICE_NAME, prepare_registry_root
 
-# The module's default service_name. terraform-aws-ecs names the ECS cluster after it.
-SERVICE_NAME = "terraform-registry"
 AL2023_ECS_AMI_PREFIX = "al2023-ami-ecs-hvm-"
 CONTAINER_INSTANCE_TIMEOUT = 900
 CONTAINER_INSTANCE_POLL_INTERVAL = 15
@@ -125,51 +122,15 @@ def test_module(
     ec2_client,
     aws_provider_version,
 ):
-    terraform_root_dir = "test_data"
-
-    terraform_dir = osp.join(terraform_root_dir, "registry")
-
-    # Clean up state files to ensure fresh terraform init
-    state_files = [
-        osp.join(terraform_dir, ".terraform"),
-        osp.join(terraform_dir, ".terraform.lock.hcl"),
-    ]
-    for state_file in state_files:
-        try:
-            if osp.isdir(state_file):
-                rmtree(state_file)
-            elif osp.isfile(state_file):
-                remove(state_file)
-        except FileNotFoundError:
-            pass
-
-    subnet_public_ids = service_network["subnet_public_ids"]["value"]
-    subnet_private_ids = service_network["subnet_private_ids"]["value"]
-    test_zone_id = subzone["subzone_id"]["value"]
-
-    # Generate terraform.tf with specified AWS provider version
-    with open(osp.join(terraform_dir, "terraform.tf"), "w") as fp:
-        fp.write(dedent(f"""
-                terraform {{
-                  required_version = "~> 1.5"
-                  //noinspection HILUnresolvedReference
-                  required_providers {{
-                    aws = {{
-                      source = "hashicorp/aws"
-                      version = "{aws_provider_version}"
-                    }}
-                  }}
-                }}
-                """))
-
-    with open(osp.join(terraform_dir, "terraform.tfvars"), "w") as fp:
-        fp.write(f'region = "{aws_region}"\n')
-        fp.write(f'zone_id = "{test_zone_id}"\n')
-        fp.write(f"frontend_subnets = {json.dumps(subnet_public_ids)}\n")
-        fp.write(f"backend_subnets = {json.dumps(subnet_private_ids)}\n")
-
-        if test_role_arn:
-            fp.write(f'role_arn = "{test_role_arn}"\n')
+    terraform_dir = osp.join("test_data", "registry")
+    prepare_registry_root(
+        terraform_dir,
+        aws_provider_version,
+        aws_region,
+        service_network,
+        subzone,
+        test_role_arn,
+    )
 
     with terraform_apply(
         terraform_dir,
