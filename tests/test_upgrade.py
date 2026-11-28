@@ -1,5 +1,5 @@
 """
-Upgrade an existing registry from the latest release to this checkout.
+Upgrade an existing registry from a released version to this checkout.
 
 The archive bucket holds the only copy of every published module version, so
 the upgrade must never delete or replace it. The test deploys the released
@@ -22,11 +22,9 @@ from tests.helpers import (
     terraform,
 )
 
-UPGRADE_FROM_VERSION = "0.5.0"
-REGISTRY_SOURCE = (
-    'source  = "registry.infrahouse.com/infrahouse/registry/aws"\n'
-    f'  version = "{UPGRADE_FROM_VERSION}"'
-)
+# Releases to upgrade from. aws-control-493370826424 runs 0.5.0, and 1.0.0 is
+# the latest release. Neither has replication, so the upgrade turns it on.
+UPGRADE_FROM_VERSIONS = ["0.5.0", "1.0.0"]
 LOCAL_SOURCE = 'source = "./../../"'
 
 TERRAFORM_DIR = osp.join("test_data", "registry-upgrade")
@@ -55,6 +53,11 @@ BUCKET_MODULE_EXPECTED_CREATES: FrozenSet[str] = frozenset(
 
 @pytest.mark.upgrade
 @pytest.mark.parametrize("aws_provider_version", ["~> 6.0"], ids=["aws-6"])
+@pytest.mark.parametrize(
+    "upgrade_from_version",
+    UPGRADE_FROM_VERSIONS,
+    ids=[f"from-{version}" for version in UPGRADE_FROM_VERSIONS],
+)
 def test_upgrade_keeps_archive_bucket(
     service_network: Dict,
     subzone: Dict,
@@ -63,17 +66,18 @@ def test_upgrade_keeps_archive_bucket(
     test_role_arn: str,
     cleanup_ecs_task_definitions,
     aws_provider_version: str,
+    upgrade_from_version: str,
 ) -> None:
     """
-    Apply the released 0.5.0, switch to this checkout and plan the upgrade.
+    Apply a released version, switch to this checkout and plan the upgrade.
 
     No ``aws_s3_bucket`` in the bucket module may be deleted or replaced, and
     the bucket module may delete nothing that s3-bucket's upgrade notes don't
     list. The plan isn't applied. Every change it has is logged.
 
-    This test and ``test_module`` deploy registries with the same names
-    (DynamoDB tables, DNS record), so with ``--keep-after`` run one of them at
-    a time.
+    This test, for each version, and ``test_module`` deploy registries with the
+    same names (DynamoDB tables, DNS record), so with ``--keep-after`` run one
+    of them at a time.
     """
     replication_region = replica_region_for(aws_region)
     prepare_registry_root(
@@ -86,7 +90,7 @@ def test_upgrade_keeps_archive_bucket(
         generated=(MODULE_TF, PLAN_FILE),
         extra_tfvars={"replication_region": replication_region},
     )
-    _write_module_tf(REGISTRY_SOURCE, with_replication=False)
+    _write_module_tf(_registry_source(upgrade_from_version), with_replication=False)
 
     with terraform_apply(
         TERRAFORM_DIR,
@@ -95,9 +99,9 @@ def test_upgrade_keeps_archive_bucket(
     ) as tf_output:
         cleanup_ecs_task_definitions(SERVICE_NAME)
         bucket_name = tf_output["bucket_name"]["value"]
-        LOG.info("%s created archive bucket %s", UPGRADE_FROM_VERSION, bucket_name)
+        LOG.info("%s created archive bucket %s", upgrade_from_version, bucket_name)
 
-        _switch_to_local_source()
+        _switch_to_local_source(upgrade_from_version)
         result = terraform(
             TERRAFORM_DIR,
             "plan",
@@ -115,13 +119,26 @@ def test_upgrade_keeps_archive_bucket(
         changes = _managed_changes(_plan_json())
         LOG.info(
             "Upgrading from %s changes:\n%s",
-            UPGRADE_FROM_VERSION,
+            upgrade_from_version,
             "\n".join(_describe(change) for change in changes.values()),
         )
 
-        _assert_archive_bucket_kept(changes, bucket_name)
-        _assert_bucket_module_deletes_nothing(changes)
+        _assert_archive_bucket_kept(changes, bucket_name, upgrade_from_version)
+        _assert_bucket_module_deletes_nothing(changes, upgrade_from_version)
         _assert_replication_added(changes, replication_region)
+
+
+def _registry_source(version: str) -> str:
+    """
+    Make the ``source`` and ``version`` lines of a released registry.
+
+    :param version: The release, for example ``0.5.0``.
+    :return: The two lines, for :func:`_write_module_tf`.
+    """
+    return (
+        'source  = "registry.infrahouse.com/infrahouse/registry/aws"\n'
+        f'  version = "{version}"'
+    )
 
 
 def _write_module_tf(source: str, with_replication: bool) -> None:
@@ -129,7 +146,7 @@ def _write_module_tf(source: str, with_replication: bool) -> None:
     Write the module block of the test root.
 
     :param source: The ``source`` (and ``version``) lines of the module block.
-    :param with_replication: Pass ``replication_region``; 0.5.0 has no such input.
+    :param with_replication: Pass ``replication_region``; the releases have no such input.
     """
     replication = (
         "  replication_region = var.replication_region\n" if with_replication else ""
@@ -159,18 +176,20 @@ def _write_module_tf(source: str, with_replication: bool) -> None:
     terraform(TERRAFORM_DIR, "fmt", MODULE_TF)
 
 
-def _switch_to_local_source() -> None:
+def _switch_to_local_source(upgrade_from_version: str) -> None:
     """
     Point the module block at this checkout and re-initialize the root.
 
     If ``terraform init`` fails, put the released source back, so that
     ``terraform destroy`` in ``terraform_apply`` can still run.
+
+    :param upgrade_from_version: The release the root was applied with.
     """
     _write_module_tf(LOCAL_SOURCE, with_replication=True)
     try:
         terraform(TERRAFORM_DIR, "init", "-no-color")
     except CalledProcessError:
-        _write_module_tf(REGISTRY_SOURCE, with_replication=False)
+        _write_module_tf(_registry_source(upgrade_from_version), with_replication=False)
         terraform(TERRAFORM_DIR, "init", "-no-color", check=False)
         raise
 
@@ -271,13 +290,14 @@ def _deleted(changes: Dict[str, Dict[str, Any]], module_address: str) -> List[st
 
 
 def _assert_archive_bucket_kept(
-    changes: Dict[str, Dict[str, Any]], bucket_name: str
+    changes: Dict[str, Dict[str, Any]], bucket_name: str, upgrade_from_version: str
 ) -> None:
     """
     Fail if the plan deletes or replaces any S3 bucket of the bucket module.
 
     :param changes: Output of :func:`_managed_changes`.
-    :param bucket_name: Name of the archive bucket that 0.5.0 created.
+    :param bucket_name: Name of the archive bucket that the release created.
+    :param upgrade_from_version: The release the upgrade starts from.
     """
     deleted_buckets = [
         address
@@ -285,7 +305,7 @@ def _assert_archive_bucket_kept(
         if changes[address]["type"] == "aws_s3_bucket"
     ]
     assert not deleted_buckets, (
-        f"Upgrading from {UPGRADE_FROM_VERSION} deletes or replaces S3 buckets: "
+        f"Upgrading from {upgrade_from_version} deletes or replaces S3 buckets: "
         + ", ".join(_describe(changes[address]) for address in deleted_buckets)
     )
     archive = changes.get(ARCHIVE_BUCKET)
@@ -297,11 +317,14 @@ def _assert_archive_bucket_kept(
         LOG.info("%s keeps its name %s", _describe(archive), bucket_name)
 
 
-def _assert_bucket_module_deletes_nothing(changes: Dict[str, Dict[str, Any]]) -> None:
+def _assert_bucket_module_deletes_nothing(
+    changes: Dict[str, Dict[str, Any]], upgrade_from_version: str
+) -> None:
     """
     Fail if the bucket module deletes or replaces anything its upgrade notes don't list.
 
     :param changes: Output of :func:`_managed_changes`.
+    :param upgrade_from_version: The release the upgrade starts from.
     """
     unexpected = [
         address
@@ -309,7 +332,7 @@ def _assert_bucket_module_deletes_nothing(changes: Dict[str, Dict[str, Any]]) ->
         if address not in BUCKET_MODULE_ALLOWED_DELETES
     ]
     assert not unexpected, (
-        f"Upgrading from {UPGRADE_FROM_VERSION}, the bucket module deletes or replaces "
+        f"Upgrading from {upgrade_from_version}, the bucket module deletes or replaces "
         "what s3-bucket's upgrade notes don't list:\n"
         + "\n".join(_describe(changes[address]) for address in unexpected)
     )
