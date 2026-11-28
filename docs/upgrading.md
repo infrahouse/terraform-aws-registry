@@ -34,15 +34,21 @@ replaced. In the bucket module, `module.terraform-registry-bucket`, the plan add
   `replication_region`, with its versioning, SSE-S3 encryption, public access block, and a bucket policy that
   denies requests without TLS
 - the IAM role `s3-replication-<suffix>` and its policy `s3-replication`, which S3 replicates with
-- versioning on the archive bucket, `aws_s3_bucket_versioning.enabled[0]`; 0.5.0 left it unversioned
+- versioning on the archive bucket, `aws_s3_bucket_versioning.enabled[0]`; 0.5.0 left it unversioned.
+  Turning on versioning can't be undone. S3 can only suspend it, and replication needs it enabled, so suspending it
+  means giving up replication. From the upgrade on, an archive that is overwritten or deleted keeps its earlier
+  version.
 - the replication configuration, which copies every new archive and delete marker to the replica in the
   `STANDARD_IA` storage class
 
 and updates in place:
 
 - the archive bucket, `aws_s3_bucket.this`: only its `module_version` tag, from `0.2.0` to `0.10.0`
-- the archive bucket's policy, which gains a statement denying KMS-encrypted uploads. Tapir sets no encryption
-  headers on uploads, so they keep the bucket's default SSE-S3 encryption and still work.
+- the archive bucket's policy, which gains a statement denying KMS-encrypted uploads. Tapir 0.7.0 sets no
+  encryption headers on uploads
+  ([`buildModulePutRequest` and `buildProviderPutRequest`](https://github.com/PacoVK/tapir/blob/0.7.0/src/main/java/core/storage/aws/S3StorageRepository.java#L76-L112)
+  set only the bucket, the key and, for modules, the content type), so they keep the bucket's default SSE-S3
+  encryption and still work. Recheck this when the module moves to another Tapir image.
 
 In `module.ecs`, the launch template changes its `image_id` from the Amazon Linux 2 AMI to the Amazon Linux 2023 one,
 and the Auto Scaling group moves to the new launch template version. Its rolling instance refresh replaces the
@@ -57,14 +63,16 @@ S3 replicates only objects written after replication is turned on. To copy the a
 run an [S3 Batch Replication](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-batch-replication-batch.html)
 job for the bucket, or copy them with the AWS CLI after the upgrade is applied. `terraform console` reads the bucket
 names from the module's `bucket_name` and `replica_bucket_name` outputs, so your root module doesn't need outputs of
-its own. Replace `registry` with the name of your module block:
+its own. Replace `registry` with the name of your module block, and set the two regions to yours:
 
 ```bash
 SOURCE=$(echo 'module.registry.bucket_name' | terraform console | tr -d '"')
 REPLICA=$(echo 'module.registry.replica_bucket_name' | terraform console | tr -d '"')
+SOURCE_REGION=us-west-2   # the region the registry runs in
+REPLICA_REGION=us-east-1  # replication_region
 
 aws s3 sync "s3://$SOURCE" "s3://$REPLICA" \
-  --source-region <registry region> --region <replication_region> \
+  --source-region "$SOURCE_REGION" --region "$REPLICA_REGION" \
   --storage-class STANDARD_IA
 ```
 

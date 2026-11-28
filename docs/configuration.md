@@ -81,8 +81,12 @@ modules through the registry API needs no account at all.
 ### `replication_region`
 
 Region for the cross-region replica of the bucket with module archives. Archives are the only copy of what was
-published, so the module replicates each new one to a second bucket in this region. Replication also turns on
-versioning of the archive bucket. The region must differ from the one the registry runs in.
+published, so the module replicates each new one to a second bucket in this region. The region must differ from
+the one the registry runs in.
+
+Replication also turns on versioning of the archive bucket, and that can't be undone. S3 can only suspend
+versioning, and replication needs it enabled, so suspending it means giving up replication. An archive that is
+overwritten or deleted keeps its earlier version.
 
 ```hcl
 replication_region = "us-east-1"
