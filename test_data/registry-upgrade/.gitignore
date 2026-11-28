@@ -1,0 +1,3 @@
+terraform.tf
+registry.tf
+tfplan

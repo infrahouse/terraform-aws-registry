@@ -17,6 +17,16 @@ from tests.conftest import LOG
 SERVICE_NAME = "terraform-registry"
 
 
+def replica_region_for(aws_region: str) -> str:
+    """
+    Pick a region for the archive replica: it must differ from the registry's.
+
+    :param aws_region: Region the test deploys the registry to.
+    :return: Region for ``replication_region``.
+    """
+    return "us-west-1" if aws_region == "us-east-1" else "us-east-1"
+
+
 def prepare_registry_root(
     terraform_dir: str,
     aws_provider_version: str,
