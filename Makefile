@@ -14,6 +14,7 @@ export PRINT_HELP_PYSCRIPT
 TEST_REGION ?= us-west-2
 TEST_ROLE ?= arn:aws:iam::303467602807:role/registry-tester
 TEST_SELECTOR ?= aws-6
+TEST_PATH ?= tests/test_module.py
 
 help: install-hooks
 	@python -c "$$PRINT_HELP_PYSCRIPT" < Makefile
@@ -30,7 +31,7 @@ install-hooks:  ## Install repo hooks
 
 .PHONY: test
 test:  ## Run tests on the module
-	pytest -xvvs tests/test_module.py
+	pytest -xvvs tests/
 
 
 .PHONY: bootstrap
@@ -43,6 +44,8 @@ bootstrap: install-hooks ## bootstrap the development environment
 clean: ## clean the repo from cruft
 	rm -rf .pytest_cache site
 	rm -f test_data/registry/terraform.tf test_data/registry/terraform.tfvars
+	rm -f test_data/registry-upgrade/terraform.tf test_data/registry-upgrade/terraform.tfvars
+	rm -f test_data/registry-upgrade/registry.tf test_data/registry-upgrade/tfplan
 	find . -name '__pycache__' -exec rm -fr {} +
 	find . -name '.terraform' -exec rm -fr {} +
 	find . -name '.terraform.lock.hcl' -exec rm {} +
@@ -62,7 +65,7 @@ test-keep:  ## Run a test and keep resources
 		--test-role-arn=${TEST_ROLE} \
 		-k $(TEST_SELECTOR) \
 		--keep-after \
-		tests/test_module.py 2>&1 | tee pytest-$(shell date +%Y%m%d-%H%M%S)-output.log
+		$(TEST_PATH) 2>&1 | tee pytest-$(shell date +%Y%m%d-%H%M%S)-output.log
 
 .PHONY: test-clean
 test-clean:  ## Run a test and destroy resources
@@ -70,7 +73,7 @@ test-clean:  ## Run a test and destroy resources
 		--aws-region=${TEST_REGION} \
 		--test-role-arn=${TEST_ROLE} \
 		-k $(TEST_SELECTOR) \
-		tests/test_module.py 2>&1 | tee pytest-$(shell date +%Y%m%d-%H%M%S)-output.log
+		$(TEST_PATH) 2>&1 | tee pytest-$(shell date +%Y%m%d-%H%M%S)-output.log
 
 .PHONY: docs
 docs: ## Regenerate the terraform-docs section in README.md
