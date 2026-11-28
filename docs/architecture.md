@@ -15,7 +15,7 @@
 | DynamoDB tables | this module | `Modules`, `Providers`, `Reports`, `DeployKeys` |
 | IAM role `registry-node-*` | this module | Task role: the Tapir container's access to the tables and the bucket |
 | IAM roles `ih-tf-<repo>-github` | [infrahouse/github-role/aws](https://github.com/infrahouse/terraform-aws-github-role) | One per `terraform_modules` entry, for publishing from GitHub Actions |
-| CloudWatch log group `/ecs/<environment>/<service_name>` | [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs) | Tapir container logs, kept 365 days |
+| CloudWatch log groups `/ecs/development/<service_name>`, `-syslog`, `-dmesg` | [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs) | Tapir container logs and the hosts' syslog and dmesg, kept 365 days |
 
 ## Signing In to the Web UI
 

@@ -23,8 +23,15 @@
 ### `environment`
 
 Environment name such as `production` or `development`. It goes to the `environment` tag of every resource the
-module creates and is part of the CloudWatch log group name, `/ecs/<environment>/<service_name>`. There is no
-default on purpose: you decide which environment a registry belongs to.
+module creates, the ECS hosts included, and decides whether Vanta treats them as production: `production` and
+`prod` set `VantaNonProd` to `false`. There is no default on purpose: you decide which environment a registry
+belongs to.
+
+The CloudWatch log groups don't take the environment: they are `/ecs/development/<service_name>`, with
+`-syslog` and `-dmesg` for the hosts' logs, whatever `environment` is. Earlier releases didn't pass `environment`
+to [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs), which named the log groups after its
+default environment, `development`. The module keeps that name, because a new name would replace the log groups
+and delete their logs.
 
 ```hcl
 environment = "production"
@@ -108,7 +115,7 @@ The host part of the registry's DNS name. Combined with the hosted zone it gives
 ### `service_name`
 
 Name of the ECS service. It also prefixes the Cognito user pool, app client, and hosted UI domain, and is part of
-the log group name. The Cognito domain prefix, `<service_name>-<region>`, must be unique across all AWS accounts
+the log group names. The Cognito domain prefix, `<service_name>-<region>`, must be unique across all AWS accounts
 in the region; change `service_name` if the default is taken.
 
 ```hcl
