@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.0] - 2026-11-28
+
+### Bug Fixes
+
+- Launch the ECS hosts from the Amazon Linux 2023 AMI
+
+### Documentation
+
+- Regenerate the README providers table
+- Describe the ECS hosts as Amazon Linux 2023
+
+### Features
+
+- Output the name of the ECS hosts' Auto Scaling group
+
+### Testing
+
+- Check that the ECS hosts run AL2023 and join the cluster
+
 ## [0.5.0] - 2026-10-11
 
 ### Bug Fixes
