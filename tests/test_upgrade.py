@@ -9,7 +9,7 @@ module, points the root module at this checkout, and reads the plan.
 import json
 from os import path as osp
 from subprocess import PIPE, CalledProcessError, run
-from typing import Any, Dict, FrozenSet, List, Set
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 import pytest
 from pytest_infrahouse import terraform_apply
@@ -22,9 +22,13 @@ from tests.helpers import (
     terraform,
 )
 
-# Releases to upgrade from. aws-control-493370826424 runs 0.5.0, and 1.0.0 is
-# the latest release. Neither has replication, so the upgrade turns it on.
-UPGRADE_FROM_VERSIONS = ["0.5.0", "1.0.0"]
+# Releases to upgrade from. aws-control-493370826424 moves from 0.5.0 to 2.0.0,
+# the latest release. 0.5.0 and 1.0.0 have no replication, so upgrading from
+# them turns it on.
+UPGRADE_FROM_VERSIONS = ["0.5.0", "1.0.0", "2.0.0"]
+
+# The first release that replicates the archives and takes replication_region.
+FIRST_REPLICATING_VERSION = "2.0.0"
 LOCAL_SOURCE = 'source = "./../../"'
 
 TERRAFORM_DIR = osp.join("test_data", "registry-upgrade")
@@ -33,6 +37,10 @@ PLAN_FILE = "tfplan"
 
 BUCKET_MODULE = "module.registry.module.terraform-registry-bucket"
 ARCHIVE_BUCKET = f"{BUCKET_MODULE}.aws_s3_bucket.this"
+
+# The ECS module and the modules in it. Its log groups hold up to a year of Tapir and host logs,
+# and a log group with a new name replaces the old one, deleting its logs.
+ECS_MODULE = "module.registry.module.ecs"
 
 # What the bucket module may delete or replace in the upgrade: what s3-bucket's
 # own upgrade notes say it does. They say nothing is replaced ("Upgrading from
@@ -73,7 +81,10 @@ def test_upgrade_keeps_archive_bucket(
 
     No ``aws_s3_bucket`` in the bucket module may be deleted or replaced, and
     the bucket module may delete nothing that s3-bucket's upgrade notes don't
-    list. The plan isn't applied. Every change it has is logged.
+    list. Nothing in the ECS module may be deleted or replaced either: the test
+    roots' environment isn't the ECS module's default, so log groups named
+    after the environment would be replaced. The plan isn't applied. Every
+    change it has is logged.
 
     This test, for each version, and ``test_module`` deploy registries with the
     same names (DynamoDB tables, DNS record), so with ``--keep-after`` run one
@@ -90,7 +101,10 @@ def test_upgrade_keeps_archive_bucket(
         generated=(MODULE_TF, PLAN_FILE),
         extra_tfvars={"replication_region": replication_region},
     )
-    _write_module_tf(_registry_source(upgrade_from_version), with_replication=False)
+    _write_module_tf(
+        _registry_source(upgrade_from_version),
+        with_replication=_replicates(upgrade_from_version),
+    )
 
     with terraform_apply(
         TERRAFORM_DIR,
@@ -125,7 +139,29 @@ def test_upgrade_keeps_archive_bucket(
 
         _assert_archive_bucket_kept(changes, bucket_name, upgrade_from_version)
         _assert_bucket_module_deletes_nothing(changes, upgrade_from_version)
-        _assert_replication_added(changes, replication_region)
+        _assert_ecs_module_deletes_nothing(changes, upgrade_from_version)
+        if not _replicates(upgrade_from_version):
+            _assert_replication_added(changes, replication_region)
+
+
+def _replicates(version: str) -> bool:
+    """
+    Tell whether a release replicates the archives, and so takes ``replication_region``.
+
+    :param version: The release, for example ``0.5.0``.
+    :return: True for :data:`FIRST_REPLICATING_VERSION` and later releases.
+    """
+    return _version_key(version) >= _version_key(FIRST_REPLICATING_VERSION)
+
+
+def _version_key(version: str) -> Tuple[int, ...]:
+    """
+    Make a release comparable.
+
+    :param version: The release, for example ``0.5.0``.
+    :return: Its numbers, for example ``(0, 5, 0)``.
+    """
+    return tuple(int(part) for part in version.split("."))
 
 
 def _registry_source(version: str) -> str:
@@ -146,7 +182,8 @@ def _write_module_tf(source: str, with_replication: bool) -> None:
     Write the module block of the test root.
 
     :param source: The ``source`` (and ``version``) lines of the module block.
-    :param with_replication: Pass ``replication_region``; the releases have no such input.
+    :param with_replication: Pass ``replication_region``; releases before
+        :data:`FIRST_REPLICATING_VERSION` have no such input.
     """
     replication = (
         "  replication_region = var.replication_region\n" if with_replication else ""
@@ -158,7 +195,7 @@ def _write_module_tf(source: str, with_replication: bool) -> None:
             "  providers = {\n"
             "    aws = aws\n"
             "  }\n"
-            '  environment      = "development"\n'
+            "  environment      = var.environment\n"
             "  subnets_backend  = var.backend_subnets\n"
             "  subnets_frontend = var.frontend_subnets\n"
             "  zone_id          = var.zone_id\n"
@@ -189,7 +226,10 @@ def _switch_to_local_source(upgrade_from_version: str) -> None:
     try:
         terraform(TERRAFORM_DIR, "init", "-no-color")
     except CalledProcessError:
-        _write_module_tf(_registry_source(upgrade_from_version), with_replication=False)
+        _write_module_tf(
+            _registry_source(upgrade_from_version),
+            with_replication=_replicates(upgrade_from_version),
+        )
         terraform(TERRAFORM_DIR, "init", "-no-color", check=False)
         raise
 
@@ -335,6 +375,40 @@ def _assert_bucket_module_deletes_nothing(
         f"Upgrading from {upgrade_from_version}, the bucket module deletes or replaces "
         "what s3-bucket's upgrade notes don't list:\n"
         + "\n".join(_describe(changes[address]) for address in unexpected)
+    )
+
+
+def _in_module(module_address: Optional[str], module: str) -> bool:
+    """
+    Tell whether a resource's module is ``module`` or a module in it.
+
+    :param module_address: ``module_address`` of a ``resource_changes`` entry; None for the root module.
+    :param module: For example ``module.registry.module.ecs``.
+    :return: True for ``module`` itself and for ``module.registry.module.ecs.module.pod[0]``.
+    """
+    if module_address is None:
+        return False
+    return module_address == module or module_address.startswith(f"{module}.")
+
+
+def _assert_ecs_module_deletes_nothing(
+    changes: Dict[str, Dict[str, Any]], upgrade_from_version: str
+) -> None:
+    """
+    Fail if the plan deletes or replaces anything in the ECS module or the modules in it.
+
+    :param changes: Output of :func:`_managed_changes`.
+    :param upgrade_from_version: The release the upgrade starts from.
+    """
+    deleted = sorted(
+        address
+        for address, change in changes.items()
+        if _in_module(change.get("module_address"), ECS_MODULE)
+        and "delete" in change["change"]["actions"]
+    )
+    assert not deleted, (
+        f"Upgrading from {upgrade_from_version}, the ECS module deletes or replaces:\n"
+        + "\n".join(_describe(changes[address]) for address in deleted)
     )
 
 

@@ -10,7 +10,7 @@ from pytest_infrahouse import terraform_apply
 from tests.conftest import (
     LOG,
 )
-from tests.helpers import SERVICE_NAME, prepare_registry_root
+from tests.helpers import ENVIRONMENT, SERVICE_NAME, prepare_registry_root
 
 AL2023_ECS_AMI_PREFIX = "al2023-ami-ecs-hvm-"
 CONTAINER_INSTANCE_TIMEOUT = 900
@@ -55,6 +55,28 @@ def get_image_names(ec2_client: BaseClient, instance_ids: List[str]) -> Dict[str
     ]
     names = {image["ImageId"]: image["Name"] for image in images}
     return {instance_id: names[image_id] for instance_id, image_id in image_ids.items()}
+
+
+def get_instance_tags(
+    ec2_client: BaseClient, instance_ids: List[str]
+) -> Dict[str, Dict[str, str]]:
+    """
+    Read the tags of EC2 instances.
+
+    :param ec2_client: Boto3 EC2 client.
+    :param instance_ids: Instance ids to look up.
+    :return: Map of instance id to its tags, as a map of key to value.
+    """
+    reservations = ec2_client.describe_instances(InstanceIds=instance_ids)[
+        "Reservations"
+    ]
+    return {
+        instance["InstanceId"]: {
+            tag["Key"]: tag["Value"] for tag in instance.get("Tags", [])
+        }
+        for reservation in reservations
+        for instance in reservation["Instances"]
+    }
 
 
 def wait_for_container_instances(
@@ -151,6 +173,13 @@ def test_module(
             assert image_name.startswith(
                 AL2023_ECS_AMI_PREFIX
             ), f"{instance_id} runs {image_name}, not an {AL2023_ECS_AMI_PREFIX}* image"
+
+        # The hosts belong to the caller's environment, not to terraform-aws-ecs's default one.
+        instance_tags = get_instance_tags(ec2_client, instance_ids)
+        for instance_id, tags in instance_tags.items():
+            assert (
+                tags.get("environment") == ENVIRONMENT
+            ), f"{instance_id} has environment tag {tags.get('environment')!r}, not {ENVIRONMENT!r}"
 
         # A host on a new OS that boots but never joins the cluster can't run Tapir.
         registered = wait_for_container_instances(

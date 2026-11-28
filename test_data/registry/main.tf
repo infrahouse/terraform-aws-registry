@@ -10,7 +10,7 @@ module "registry" {
   providers = {
     aws = aws
   }
-  environment      = "development"
+  environment      = var.environment
   subnets_backend  = var.backend_subnets
   subnets_frontend = var.frontend_subnets
   zone_id          = var.zone_id

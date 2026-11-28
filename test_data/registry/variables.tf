@@ -1,4 +1,5 @@
 variable "region" {}
+variable "environment" {}
 variable "role_arn" {
   default = null
 }
