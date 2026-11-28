@@ -1,6 +1,6 @@
 # Upgrading
 
-## To 0.6.0
+## To 2.0.0
 
 ### New Required Variable: `replication_region`
 
@@ -14,7 +14,7 @@ Pick a region other than the one the registry runs in:
 ```hcl
 module "registry" {
   source  = "registry.infrahouse.com/infrahouse/registry/aws"
-  version = "0.6.0"
+  version = "2.0.0"
 
   # ...
   replication_region = "us-east-1"
@@ -23,18 +23,23 @@ module "registry" {
 
 The module also needs Terraform `~> 1.9` now, because the bucket module does.
 
-Upgrading also replaces every ECS host with an Amazon Linux 2023 one, one at a time.
-
 ### What the Plan Shows
 
-Upgrading a registry deployed with 0.5.0 plans `9 to add, 4 to change, 0 to destroy`. Nothing is deleted or
-replaced. In the bucket module, `module.terraform-registry-bucket`, the plan adds:
+The module's upgrade test plans the upgrade from 0.5.0 and from 1.0.0:
+
+| From  | Plan                                  | ECS hosts                            |
+|-------|---------------------------------------|--------------------------------------|
+| 1.0.0 | `9 to add, 2 to change, 0 to destroy` | kept                                 |
+| 0.5.0 | `9 to add, 4 to change, 0 to destroy` | replaced with Amazon Linux 2023 ones |
+
+Neither plan deletes or replaces anything. The bucket module, `module.terraform-registry-bucket`, changes the same
+way from both releases. The plan adds:
 
 - the replica bucket `aws_s3_bucket.replica[0]`, named `terraform-registry--replica<suffix>`, in
   `replication_region`, with its versioning, SSE-S3 encryption, public access block, and a bucket policy that
   denies requests without TLS
 - the IAM role `s3-replication-<suffix>` and its policy `s3-replication`, which S3 replicates with
-- versioning on the archive bucket, `aws_s3_bucket_versioning.enabled[0]`; 0.5.0 left it unversioned.
+- versioning on the archive bucket, `aws_s3_bucket_versioning.enabled[0]`; 0.5.0 and 1.0.0 leave it unversioned.
   Turning on versioning can't be undone. S3 can only suspend it, and replication needs it enabled, so suspending it
   means giving up replication. From the upgrade on, an archive that is overwritten or deleted keeps its earlier
   version.
@@ -50,9 +55,11 @@ and updates in place:
   set only the bucket, the key and, for modules, the content type), so they keep the bucket's default SSE-S3
   encryption and still work. Recheck this when the module moves to another Tapir image.
 
-In `module.ecs`, the launch template changes its `image_id` from the Amazon Linux 2 AMI to the Amazon Linux 2023 one,
-and the Auto Scaling group moves to the new launch template version. Its rolling instance refresh replaces the
-hosts.
+Only the upgrade from 0.5.0 replaces the ECS hosts, because it also brings in 1.0.0's move to Amazon Linux 2023. In
+`module.ecs`, the launch template changes its `image_id` from the Amazon Linux 2 AMI to the Amazon Linux 2023 one,
+and the Auto Scaling group moves to the new launch template version. Its rolling instance refresh replaces every
+host with an Amazon Linux 2023 one, one at a time. 1.0.0 already runs the hosts on Amazon Linux 2023, so upgrading
+from it changes nothing in `module.ecs`.
 
 The archive bucket must not be replaced. If your plan deletes or replaces anything in
 `module.terraform-registry-bucket`, stop and open an issue.
