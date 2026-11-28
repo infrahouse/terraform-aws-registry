@@ -86,7 +86,7 @@ aws ecs describe-services \
   --services terraform-registry \
   --query "services[0].events[:10].message"
 
-aws logs tail /ecs/<environment>/terraform-registry --since 1h
+aws logs tail /ecs/development/terraform-registry --since 1h
 ```
 
 For tasks that stopped before they could log anything, the stop reason tells why:

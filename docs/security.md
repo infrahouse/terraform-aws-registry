@@ -62,5 +62,6 @@ turn on MFA.
 
 ## Logging
 
-Tapir's container logs go to the CloudWatch log group `/ecs/<environment>/<service_name>`, kept 365 days.
+Tapir's container logs go to the CloudWatch log group `/ecs/development/<service_name>`, kept 365 days, whatever
+`environment` is ([why](configuration.md#environment)).
 Container Insights is on for the ECS cluster. The load balancer writes access logs to an S3 bucket.
