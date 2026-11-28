@@ -16,6 +16,7 @@ module "ecs" {
   internet_gateway_id               = data.aws_internet_gateway.main.id
   load_balancer_subnets             = var.subnets_frontend
   service_name                      = local.service_name
+  environment                       = var.environment
   zone_id                           = var.zone_id
   enable_container_insights         = true
   enable_cloudwatch_logs            = true
@@ -26,6 +27,10 @@ module "ecs" {
   container_memory                  = "256"
   container_healthcheck_command     = "/usr/bin/pkill -0 java || exit 1"
   access_log_force_destroy          = var.access_log_force_destroy
+  # terraform-aws-ecs names its log groups /ecs/<environment>/<service_name> by default. Until the module passed
+  # environment, every registry got ECS's default environment, "development", in those names. Keep them: a new
+  # name replaces the log groups and deletes the logs in them.
+  cloudwatch_log_group = "/ecs/development/${local.service_name}"
   task_environment_variables = [
     {
       name : "AUTH_ENDPOINT"
