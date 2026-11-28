@@ -7,7 +7,8 @@ module "ecs" {
     aws.dns = aws
   }
   asg_subnets = var.subnets_backend
-  ami_id      = data.aws_ami.ecs_latest.id
+  # No ami_id: terraform-aws-ecs launches the hosts from the latest Amazon Linux 2023 ECS-optimized AMI.
+  # Amazon Linux 2 is discontinued.
   dns_names = [
     var.registry_hostname
   ]
