@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.0] - 2026-11-28
+
+### Bug Fixes
+
+- Use s3-bucket 0.10.0 for the archive bucket
+
+### Documentation
+
+- Describe the upgrade from 0.5.0 as the upgrade test's plan shows it
+- Say that versioning can't be undone, and make the copy command runnable
+- Target 2.0.0 and give the upgrade plan from each release
+
+### Features
+
+- Replicate module archives to a second region
+- Output the name of the archive replica bucket
+
+### Testing
+
+- Share the test root setup in tests/helpers.py
+- Check that upgrading from 0.5.0 keeps the archive bucket
+- Upgrade from 1.0.0 as well as 0.5.0
+
 ## [1.0.0] - 2026-11-28
 
 ### Bug Fixes
