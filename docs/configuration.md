@@ -174,6 +174,7 @@ Useful for test environments; leave it `false` in production.
 | `registry_client_role_names` | Map of repository name to the name of its registry client role |
 | `bucket_name` | Name of the S3 bucket with module archives |
 | `bucket_arn` | ARN of the S3 bucket with module archives |
+| `asg_name` | Name of the Auto Scaling group that runs the ECS container instances |
 
 Pass a `registry_client_role_arns` value to `aws-actions/configure-aws-credentials` as `role-to-assume`:
 

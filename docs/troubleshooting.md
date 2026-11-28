@@ -42,7 +42,8 @@ the subnets are the public subnets of a VPC with an internet gateway.
 
 The container instances use the most recent Amazon ECS-optimized AMI. When AWS publishes a new one, the next plan
 updates the launch template, and the apply replaces the instances one by one. This is expected and keeps the
-instances patched.
+instances patched. Upgrading from version 0.5.0 or earlier, which ran the instances on Amazon Linux 2, replaces
+every instance with an Amazon Linux 2023 one in the same way, one by one.
 
 ## Signing In
 
