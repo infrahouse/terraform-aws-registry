@@ -5,8 +5,13 @@
 The module now passes `environment` to [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs).
 Earlier releases didn't, so the ECS module and
 [infrahouse/website-pod/aws](https://github.com/infrahouse/terraform-aws-website-pod) in it used their default,
-`development`. The hosts, the Auto Scaling group, and the load balancer were tagged `environment = "development"`,
-and every resource of the ECS module was tagged `VantaNonProd = "true"`, whatever your `environment` is.
+`development`, whatever your `environment` is:
+
+- Every resource of the ECS module was tagged `VantaNonProd = "true"`.
+- The launch template, the load balancer, and the other resources of website-pod were tagged
+  `environment = "development"`.
+- So were the Auto Scaling group and the hosts, unless your AWS provider's `default_tags` set `environment`:
+  website-pod lets the provider's default tags win on the Auto Scaling group, and the hosts take its tags.
 
 If your `environment` is `development`, nothing changes. Otherwise, the plan updates tags in place on the
 resources of the ECS module: `environment` becomes yours, and `VantaNonProd` becomes `false` if it is
@@ -14,8 +19,8 @@ resources of the ECS module: `environment` becomes yours, and `VantaNonProd` bec
 `/ecs/development/<service_name>`, with `-syslog` and `-dmesg` (see [`environment`](configuration.md#environment)).
 
 The ECS hosts are replaced. The launch template tags the hosts' volumes and network interfaces with the
-environment, so it gets a new version, and the Auto Scaling group's own tags change too. Either one starts the
-group's rolling instance refresh, which replaces every host, one at a time.
+environment, so it gets a new version, which starts the Auto Scaling group's rolling instance refresh. The refresh
+replaces every host, one at a time.
 
 ## To 2.0.0
 
