@@ -490,15 +490,14 @@ class HostImagePlan:
                 for address, (before, after) in unexpected.items()
             )
         )
-        LOG.info(
-            "Upgrading from %s keeps the hosts' image%s",
-            upgrade_from_version,
-            (
-                f", or moves to {published_image}, published during the test"
-                if changed
-                else ""
-            ),
-        )
+        if changed:
+            LOG.info(
+                "Upgrading from %s moves the hosts to %s, which AWS published during the test",
+                upgrade_from_version,
+                published_image,
+            )
+        else:
+            LOG.info("Upgrading from %s keeps the hosts' image", upgrade_from_version)
 
     def changed(self) -> Dict[str, Tuple[Optional[str], Optional[str]]]:
         """
