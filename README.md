@@ -161,6 +161,7 @@ Full documentation is available at
 | Name | Description | Type | Default | Required |
 |------|-------------|------|---------|:--------:|
 | <a name="input_access_log_force_destroy"></a> [access\_log\_force\_destroy](#input\_access\_log\_force\_destroy) | Destroy S3 bucket with access logs even if non-empty | `bool` | `false` | no |
+| <a name="input_ami_id"></a> [ami\_id](#input\_ami\_id) | Image ID for the ECS hosts, for example one read from an SSM parameter. It must be an ECS-optimized<br/>Amazon Linux 2023 image or one built from it: the hosts need its ECS agent and Docker.<br/>Null launches the hosts from the newest ECS-optimized Amazon Linux 2023 image that AWS publishes. | `string` | `null` | no |
 | <a name="input_cognito_users"></a> [cognito\_users](#input\_cognito\_users) | List of Cognito users to create with email, full name, and password | <pre>list(<br/>    object(<br/>      {<br/>        email     = string<br/>        full_name = string<br/>      }<br/>    )<br/>  )</pre> | n/a | yes |
 | <a name="input_environment"></a> [environment](#input\_environment) | Environment name (e.g., development, staging, production) | `string` | n/a | yes |
 | <a name="input_gh_org_name"></a> [gh\_org\_name](#input\_gh\_org\_name) | GitHub organization name that owns the Terraform module repositories | `string` | `"infrahouse"` | no |
