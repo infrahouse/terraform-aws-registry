@@ -31,6 +31,7 @@ replaces it with a managed Cognito user pool and wires everything Tapir needs ar
 ## Features
 
 - Tapir registry on ECS (EC2 launch type) with auto scaling between `task_min_count` and `task_max_count` tasks
+- ECS hosts on the newest ECS-optimized Amazon Linux 2023 image, or on the image you pass in `ami_id`
 - Internet-facing ALB with an ACM certificate and a Route 53 record, `registry.<your zone>` by default
 - Cognito user pool, hosted sign-in domain, and OIDC app client, configured for Tapir
 - Cognito users created from a list of emails and added to the `admin` group

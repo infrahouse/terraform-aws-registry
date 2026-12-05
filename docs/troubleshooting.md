@@ -40,10 +40,12 @@ the subnets are the public subnets of a VPC with an internet gateway.
 
 ### The Plan Changes the Launch Template When Nothing Else Changed
 
-The container instances use the most recent Amazon ECS-optimized AMI. When AWS publishes a new one, the next plan
-updates the launch template, and the apply replaces the instances one by one. This is expected and keeps the
-instances patched. Upgrading from version 0.5.0 or earlier, which ran the instances on Amazon Linux 2, replaces
-every instance with an Amazon Linux 2023 one in the same way, one by one.
+With `ami_id` unset, the container instances use the most recent Amazon ECS-optimized AMI. When AWS publishes a
+new one, the next plan updates the launch template, and the apply replaces the instances one by one. This is
+expected and keeps the instances patched. With `ami_id` set, the launch template changes when `ami_id` does, for
+example when the SSM parameter you read it from names a new image. Upgrading from version 0.5.0 or earlier, which
+ran the instances on Amazon Linux 2, replaces every instance with an Amazon Linux 2023 one in the same way, one by
+one.
 
 ## Signing In
 
