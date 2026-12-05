@@ -89,9 +89,17 @@ class FormatRoot:
         )
         with open(osp.join(self._path, self.MODULE_TF), "w", encoding="utf-8") as fp:
             # An HCL value accepts JSON syntax, so json.dumps() writes the literal.
+            # validate doesn't configure the provider, so it makes no AWS calls.
             fp.write(dedent(f"""\
+                    provider "aws" {{
+                      region = "us-west-2"
+                    }}
+
                     module "registry" {{
-                      source             = {json.dumps(source)}
+                      source = {json.dumps(source)}
+                      providers = {{
+                        aws = aws
+                      }}
                       environment        = {json.dumps(ENVIRONMENT)}
                       subnets_backend    = ["subnet-00000000000000001", "subnet-00000000000000002"]
                       subnets_frontend   = ["subnet-00000000000000003", "subnet-00000000000000004"]
