@@ -17,6 +17,7 @@ from pytest_infrahouse import terraform_apply
 from tests.conftest import LOG
 from tests.helpers import (
     SERVICE_NAME,
+    EcsImages,
     prepare_registry_root,
     replica_region_for,
     terraform,
@@ -29,6 +30,11 @@ UPGRADE_FROM_VERSIONS = ["0.5.0", "1.0.0", "2.0.0"]
 
 # The first release that replicates the archives and takes replication_region.
 FIRST_REPLICATING_VERSION = "2.0.0"
+
+# The first release that runs the hosts on Amazon Linux 2023. It and later releases
+# look up the hosts' image as this checkout does with ami_id unset, so upgrading
+# from them must keep the image.
+FIRST_AL2023_VERSION = "1.0.0"
 LOCAL_SOURCE = 'source = "./../../"'
 
 TERRAFORM_DIR = osp.join("test_data", "registry-upgrade")
@@ -73,6 +79,7 @@ def test_upgrade_keeps_archive_bucket(
     keep_after: bool,
     test_role_arn: str,
     cleanup_ecs_task_definitions,
+    ec2_client,
     aws_provider_version: str,
     upgrade_from_version: str,
 ) -> None:
@@ -83,8 +90,9 @@ def test_upgrade_keeps_archive_bucket(
     the bucket module may delete nothing that s3-bucket's upgrade notes don't
     list. Nothing in the ECS module may be deleted or replaced either: the test
     roots' environment isn't the ECS module's default, so log groups named
-    after the environment would be replaced. The plan isn't applied. Every
-    change it has is logged.
+    after the environment would be replaced. From 1.0.0 on, the hosts' image
+    must not change: the test root leaves ``ami_id`` unset. The plan isn't
+    applied. Every change it has is logged.
 
     This test, for each version, and ``test_module`` deploy registries with the
     same names (DynamoDB tables, DNS record), so with ``--keep-after`` run one
@@ -105,6 +113,8 @@ def test_upgrade_keeps_archive_bucket(
         _registry_source(upgrade_from_version),
         with_replication=_replicates(upgrade_from_version),
     )
+    images = EcsImages(ec2_client)
+    newest_at_apply = images.newest()
 
     with terraform_apply(
         TERRAFORM_DIR,
@@ -142,6 +152,12 @@ def test_upgrade_keeps_archive_bucket(
         _assert_ecs_module_deletes_nothing(changes, upgrade_from_version)
         if not _replicates(upgrade_from_version):
             _assert_replication_added(changes, replication_region)
+        if _version_key(upgrade_from_version) >= _version_key(FIRST_AL2023_VERSION):
+            newest = images.newest()
+            HostImagePlan(changes).assert_kept(
+                upgrade_from_version,
+                published_image=newest if newest != newest_at_apply else None,
+            )
 
 
 def _replicates(version: str) -> bool:
@@ -432,3 +448,74 @@ def _assert_replication_added(
     assert (
         replica["region"] == replication_region
     ), f"The replica bucket goes to {replica['region']}, not {replication_region}"
+
+
+class HostImagePlan:
+    """
+    What an upgrade plan does to the hosts' image: the ``image_id`` of the launch
+    templates in the ECS module.
+    """
+
+    def __init__(self, changes: Dict[str, Dict[str, Any]]):
+        """
+        :param changes: Output of :func:`_managed_changes`.
+        """
+        self._templates = {
+            address: change["change"]
+            for address, change in changes.items()
+            if change["type"] == "aws_launch_template"
+            and _in_module(change.get("module_address"), ECS_MODULE)
+        }
+
+    def assert_kept(
+        self, upgrade_from_version: str, published_image: Optional[str]
+    ) -> None:
+        """
+        Fail if the plan changes the hosts' image.
+
+        :param upgrade_from_version: The release the upgrade starts from.
+        :param published_image: An image AWS published while the test ran, if
+            any. The lookup picks it, so the image may change to it.
+        """
+        changed = self.changed()
+        unexpected = {
+            address: images
+            for address, images in changed.items()
+            if published_image is None or images[1] != published_image
+        }
+        assert not unexpected, (
+            f"Upgrading from {upgrade_from_version} changes the hosts' image:\n"
+            + "\n".join(
+                f"{address}: {before} -> {after or '(known after apply)'}"
+                for address, (before, after) in unexpected.items()
+            )
+        )
+        LOG.info(
+            "Upgrading from %s keeps the hosts' image%s",
+            upgrade_from_version,
+            (
+                f", or moves to {published_image}, published during the test"
+                if changed
+                else ""
+            ),
+        )
+
+    def changed(self) -> Dict[str, Tuple[Optional[str], Optional[str]]]:
+        """
+        Find the launch templates whose image changes.
+
+        :return: Map of address to the image before and after the change. After
+            is None if the plan doesn't know it until apply.
+        """
+        images = {
+            address: (
+                (change.get("before") or {}).get("image_id"),
+                (change.get("after") or {}).get("image_id"),
+            )
+            for address, change in self._templates.items()
+        }
+        return {
+            address: (before, after)
+            for address, (before, after) in images.items()
+            if before != after
+        }

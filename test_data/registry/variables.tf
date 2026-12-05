@@ -7,3 +7,7 @@ variable "role_arn" {
 variable "frontend_subnets" {}
 variable "backend_subnets" {}
 variable "zone_id" {}
+
+variable "ami_id" {
+  default = null
+}

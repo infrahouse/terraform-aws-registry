@@ -1,6 +1,6 @@
 """
-Setup shared by the tests that deploy a registry: prepare a test root module
-and run Terraform in it.
+Setup shared by the tests that deploy a registry: prepare a test root module,
+run Terraform in it, and look up the images the hosts can run.
 """
 
 import json
@@ -9,7 +9,9 @@ from os import path as osp
 from shutil import rmtree
 from subprocess import PIPE, STDOUT, CompletedProcess, run
 from textwrap import dedent
-from typing import Dict, Iterable, Optional
+from typing import Dict, Iterable, List, Optional
+
+from botocore.client import BaseClient
 
 from tests.conftest import LOG
 
@@ -121,3 +123,66 @@ def terraform(terraform_dir: str, *args: str, check: bool = True) -> CompletedPr
     if check:
         result.check_returncode()
     return result
+
+
+class EcsImages:
+    """
+    The images that terraform-aws-ecs picks from when ``ami_id`` is null: ECS-optimized Amazon Linux 2023 x86_64
+    images published by Amazon. It picks the newest one.
+
+    The filters are those of ``data "aws_ami" "ecs"`` in terraform-aws-ecs 6.1.0.
+    """
+
+    OWNER = "591542846629"  # Amazon's account that publishes the ECS-optimized images
+    FILTERS = [
+        {"Name": "name", "Values": ["al2023-ami-ecs-hvm-*"]},
+        {"Name": "architecture", "Values": ["x86_64"]},
+        {"Name": "virtualization-type", "Values": ["hvm"]},
+    ]
+
+    def __init__(self, ec2_client: BaseClient):
+        """
+        :param ec2_client: Boto3 EC2 client in the region the registry runs in.
+        """
+        self._ec2_client = ec2_client
+
+    def newest(self) -> str:
+        """
+        Find the image that terraform-aws-ecs launches the hosts from when ``ami_id`` is null.
+
+        :return: Image ID.
+        """
+        return self._newest_first()[0]
+
+    def previous(self) -> str:
+        """
+        Find the second-newest image: a real ECS image that the default lookup doesn't pick.
+
+        :return: Image ID.
+        :raise LookupError: If Amazon publishes fewer than two images in the region.
+        """
+        image_ids = self._newest_first()
+        if len(image_ids) < 2:
+            raise LookupError(
+                f"Expected at least two ECS images, found {len(image_ids)}"
+            )
+        return image_ids[1]
+
+    def _newest_first(self) -> List[str]:
+        """
+        List the images, newest first, as Terraform's ``most_recent`` orders them: by creation date.
+
+        :return: Image IDs.
+        :raise LookupError: If there are none.
+        """
+        images = [
+            image
+            for page in self._ec2_client.get_paginator("describe_images").paginate(
+                Owners=[self.OWNER], Filters=self.FILTERS
+            )
+            for image in page["Images"]
+        ]
+        if not images:
+            raise LookupError(f"No images owned by {self.OWNER} match {self.FILTERS}")
+        images.sort(key=lambda image: image["CreationDate"], reverse=True)
+        return [image["ImageId"] for image in images]
