@@ -66,8 +66,9 @@ down.
 ## Compute
 
 The ECS service runs between `task_min_count` (2) and `task_max_count` (10) Tapir tasks, each with 256 MB of
-memory. The container instances come from the latest Amazon Linux 2023 ECS-optimized AMI (x86_64), which
-[infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs) picks, and run in `subnets_backend`.
+memory. The container instances come from the image in `ami_id` or, when it is unset, from the latest Amazon Linux
+2023 ECS-optimized AMI (x86_64), which [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs) picks.
+They run in `subnets_backend`.
 `on_demand_base_capacity` sets how many of them must be on-demand.
 
 ## Health Checks

@@ -4,6 +4,24 @@ variable "access_log_force_destroy" {
   default     = false
 }
 
+variable "ami_id" {
+  description = <<-EOT
+    Image ID for the ECS hosts, for example one read from an SSM parameter. It must be an ECS-optimized
+    Amazon Linux 2023 image or one built from it: the hosts need its ECS agent and Docker.
+    Null launches the hosts from the newest ECS-optimized Amazon Linux 2023 image that AWS publishes.
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.ami_id == null ? true : can(regex("^ami-([0-9a-f]{8}|[0-9a-f]{17})$", var.ami_id))
+    error_message = <<-EOT
+      ami_id must be an EC2 image ID: "ami-" and 8 or 17 lowercase hex digits, such as "ami-0123456789abcdef0".
+      Got: ${jsonencode(var.ami_id)}. Leave ami_id null to use the newest ECS-optimized Amazon Linux 2023 image.
+    EOT
+  }
+}
+
 variable "cognito_users" {
   description = "List of Cognito users to create with email, full name, and password"
   type = list(

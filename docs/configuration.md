@@ -15,6 +15,7 @@
 | [`task_min_count`](#task_min_count-and-task_max_count) | `number` | `2` | no |
 | [`task_max_count`](#task_min_count-and-task_max_count) | `number` | `10` | no |
 | [`on_demand_base_capacity`](#on_demand_base_capacity) | `number` | `1` | no |
+| [`ami_id`](#ami_id) | `string` | `null` | no |
 | [`terraform_modules`](#terraform_modules) | `list(string)` | `[]` | no |
 | [`gh_org_name`](#gh_org_name) | `string` | `"infrahouse"` | no |
 | [`access_log_force_destroy`](#access_log_force_destroy) | `bool` | `false` | no |
@@ -140,6 +141,38 @@ spot instance.
 ```hcl
 on_demand_base_capacity = 2
 ```
+
+### `ami_id`
+
+The image the ECS hosts launch from. Leave it unset, and the hosts run the newest ECS-optimized Amazon Linux 2023
+image (x86_64) that AWS publishes, which [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs) looks
+up. Set it to run an image of your own, for example one that carries Amazon Linux security fixes before AWS
+publishes a new ECS-optimized image.
+
+The image must be an ECS-optimized Amazon Linux 2023 image or one built from it: the hosts need its ECS agent and
+Docker to join the cluster. It must be in the region the registry runs in and built for x86_64, like the hosts'
+instance type. A value that isn't an image ID, `ami-` and 8 or 17 lowercase hex digits, fails the plan.
+
+Image IDs differ between regions and change with every new image, so read the ID rather than write it down. This
+example reads AWS's recommended ECS-optimized image from its public SSM parameter; a parameter that your own image
+pipeline writes works the same way:
+
+```hcl
+data "aws_ssm_parameter" "ecs_image" {
+  name = "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/image_id"
+}
+
+module "registry" {
+  # ...
+  ami_id = data.aws_ssm_parameter.ecs_image.insecure_value
+}
+```
+
+`insecure_value` holds the same ID as `value`, but isn't marked sensitive, so the plan shows which image the hosts
+get. An image ID isn't a secret.
+
+Changing the image gives the launch template a new version, and the Auto Scaling group's rolling instance refresh
+replaces the hosts one at a time, as it does when AWS publishes a new image and `ami_id` is unset.
 
 ### `terraform_modules`
 

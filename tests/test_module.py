@@ -1,7 +1,7 @@
 import json
 import time
 from os import path as osp
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import pytest
 from botocore.client import BaseClient
@@ -10,7 +10,7 @@ from pytest_infrahouse import terraform_apply
 from tests.conftest import (
     LOG,
 )
-from tests.helpers import ENVIRONMENT, SERVICE_NAME, prepare_registry_root
+from tests.helpers import ENVIRONMENT, SERVICE_NAME, EcsImages, prepare_registry_root
 
 AL2023_ECS_AMI_PREFIX = "al2023-ami-ecs-hvm-"
 CONTAINER_INSTANCE_TIMEOUT = 900
@@ -131,6 +131,67 @@ def wait_for_container_instances(
         time.sleep(poll_interval)
 
 
+class HostImages:
+    """
+    The images of the registry's hosts: the one in the launch template of their Auto Scaling group,
+    and the ones the instances were launched from.
+    """
+
+    def __init__(
+        self, autoscaling_client: BaseClient, ec2_client: BaseClient, asg_name: str
+    ):
+        """
+        :param autoscaling_client: Boto3 Auto Scaling client.
+        :param ec2_client: Boto3 EC2 client.
+        :param asg_name: Name of the Auto Scaling group.
+        """
+        self._autoscaling_client = autoscaling_client
+        self._ec2_client = ec2_client
+        self._asg_name = asg_name
+
+    def instance_image_ids(self, instance_ids: List[str]) -> Dict[str, str]:
+        """
+        Find the image each instance was launched from.
+
+        :param instance_ids: Instance ids to look up.
+        :return: Map of instance id to image ID.
+        """
+        reservations = self._ec2_client.describe_instances(InstanceIds=instance_ids)[
+            "Reservations"
+        ]
+        return {
+            instance["InstanceId"]: instance["ImageId"]
+            for reservation in reservations
+            for instance in reservation["Instances"]
+        }
+
+    def launch_template_image_id(self) -> str:
+        """
+        Find the image in the launch template version that the Auto Scaling group launches instances from.
+
+        :return: Image ID.
+        :raise LookupError: If the Auto Scaling group does not exist.
+        """
+        groups = self._autoscaling_client.describe_auto_scaling_groups(
+            AutoScalingGroupNames=[self._asg_name]
+        )["AutoScalingGroups"]
+        if not groups:
+            raise LookupError(f"Auto Scaling group {self._asg_name} not found")
+        # website-pod uses a mixed instances policy when on_demand_base_capacity is set, as the registry does.
+        policy = groups[0].get("MixedInstancesPolicy")
+        template = (
+            policy["LaunchTemplate"]["LaunchTemplateSpecification"]
+            if policy
+            else groups[0]["LaunchTemplate"]
+        )
+        versions = self._ec2_client.describe_launch_template_versions(
+            LaunchTemplateId=template["LaunchTemplateId"],
+            Versions=[template["Version"]],
+        )["LaunchTemplateVersions"]
+        return versions[0]["LaunchTemplateData"]["ImageId"]
+
+
+@pytest.mark.parametrize("pass_ami_id", [False, True], ids=["default-image", "ami-id"])
 @pytest.mark.parametrize("aws_provider_version", ["~> 6.0"], ids=["aws-6"])
 def test_module(
     service_network,
@@ -143,7 +204,27 @@ def test_module(
     autoscaling_client,
     ec2_client,
     aws_provider_version,
+    pass_ami_id,
 ):
+    """
+    Deploy a registry and check its hosts.
+
+    With ``ami_id`` unset, the hosts run the newest ECS-optimized Amazon Linux 2023 image, as before the
+    input existed. With ``ami_id``, they run the image it names. The test passes the second-newest image,
+    read at test time: the default lookup picks the newest one, so passing that would prove nothing.
+    """
+    images = EcsImages(ec2_client)
+    newest_before_apply = images.newest()
+    ami_id: Optional[str] = None
+    if pass_ami_id:
+        ami_id = images.previous()
+        assert (
+            ami_id != newest_before_apply
+        ), f"{ami_id} is the image the default lookup picks"
+        LOG.info(
+            "Passing ami_id = %s; the newest image is %s", ami_id, newest_before_apply
+        )
+
     terraform_dir = osp.join("test_data", "registry")
     prepare_registry_root(
         terraform_dir,
@@ -152,6 +233,7 @@ def test_module(
         service_network,
         subzone,
         test_role_arn,
+        extra_tfvars={"ami_id": ami_id},
     )
 
     with terraform_apply(
@@ -165,6 +247,23 @@ def test_module(
         asg_name = tf_output["asg_name"]["value"]
         instance_ids = get_asg_instance_ids(autoscaling_client, asg_name)
         assert instance_ids, f"Auto Scaling group {asg_name} has no instances"
+
+        host_images = HostImages(autoscaling_client, ec2_client, asg_name)
+        launch_template_image = host_images.launch_template_image_id()
+        if pass_ami_id:
+            expected_images = {ami_id}
+        else:
+            # If AWS publishes an image while the test runs, the lookup may have picked either one.
+            expected_images = {newest_before_apply, images.newest()}
+        assert (
+            launch_template_image in expected_images
+        ), f"The launch template of {asg_name} has {launch_template_image}, expected one of {expected_images}"
+        for instance_id, image_id in host_images.instance_image_ids(
+            instance_ids
+        ).items():
+            assert (
+                image_id == launch_template_image
+            ), f"{instance_id} runs {image_id}, not {launch_template_image}"
 
         # Amazon Linux 2 is discontinued. The hosts must run the AL2023 ECS-optimized AMI.
         image_names = get_image_names(ec2_client, instance_ids)
