@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.0] - 2026-12-06
+
+### Bug Fixes
+
+- Pass environment to the ECS module, keep the log group names
+
+### Documentation
+
+- Give the real log group names and the upgrade from 2.0.0
+- Say the hosts and the ASG keep the provider's environment tag
+- Describe ami_id, with an example that reads the image from SSM
+
+### Features
+
+- Optional ami_id input picks the ECS hosts' image
+
+### Testing
+
+- Check the environment reaches the ECS hosts; upgrade from 2.0.0
+- Check ami_id's format, the image the hosts run, and that upgrades keep it
+- Give the ami_id format test's root an AWS provider
+- Say plainly when an upgrade moves the hosts to a newly published image
+
 ## [2.0.0] - 2026-11-28
 
 ### Bug Fixes
