@@ -34,7 +34,7 @@ replaces it with a managed Cognito user pool and wires everything Tapir needs ar
 ```hcl
 module "registry" {
   source  = "registry.infrahouse.com/infrahouse/registry/aws"
-  version = "2.0.0"
+  version = "2.1.0"
 
   providers = {
     aws = aws
