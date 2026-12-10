@@ -61,10 +61,11 @@ turn on MFA.
   policy works.
 - **ECS hosts' role** (`<service_name>-instance-*`, from
   [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs)): AWS's managed
-  `AmazonEC2ContainerServiceforEC2Role`, which is what the ECS agent needs, and writing to the hosts' own log
-  groups. It can't describe, stop or delete other services' tasks. Before 3.0.0 the role also had `ecs:*` and
-  `ec2:Describe*` on every resource, so a host could read the commands of any ECS task in the account, and stop,
-  scale or delete any service.
+  `AmazonEC2ContainerServiceforEC2Role`, which is what the ECS agent needs, and `AmazonSSMManagedInstanceCore`, for
+  Session Manager. Its own policy lets a host write to the Tapir log group, read EC2 tags (`ec2:DescribeTags`), and
+  report Amazon Inspector CIS scans. It can't describe, stop or delete other services' tasks. Before 3.0.0 the role
+  also had `ecs:*` and `ec2:Describe*` on every resource, so a host could read the commands of any ECS task in the
+  account, and stop, scale or delete any service.
 
 ### What a Container on a Host Can Reach
 
