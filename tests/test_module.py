@@ -11,8 +11,13 @@ from tests.conftest import (
     LOG,
 )
 from tests.helpers import ENVIRONMENT, SERVICE_NAME, EcsImages, prepare_registry_root
+from tests.host_role import HostRoles
+from tests.tapir import Tapir
 
 AL2023_ECS_AMI_PREFIX = "al2023-ami-ecs-hvm-"
+
+# The module test_module publishes and downloads.
+TEST_MODULE = "infrahouse/registry-test/aws"
 CONTAINER_INSTANCE_TIMEOUT = 900
 CONTAINER_INSTANCE_POLL_INTERVAL = 15
 
@@ -207,11 +212,13 @@ def test_module(
     pass_ami_id,
 ):
     """
-    Deploy a registry and check its hosts.
+    Deploy a registry, check its hosts, and publish and download a module.
 
     With ``ami_id`` unset, the hosts run the newest ECS-optimized Amazon Linux 2023 image, as before the
     input existed. With ``ami_id``, they run the image it names. The test passes the second-newest image,
     read at test time: the default lookup picks the newest one, so passing that would prove nothing.
+
+    The hosts' role has no ``ecs:*``: IAM's policy simulator denies it other clusters' tasks and services.
     """
     images = EcsImages(ec2_client)
     newest_before_apply = images.newest()
@@ -287,3 +294,26 @@ def test_module(
             instance_ids=instance_ids,
         )
         LOG.info("Container instances in cluster %s: %s", SERVICE_NAME, registered)
+
+        # Whoever controls a host, or a container on it, gets the hosts' role. It must not reach other
+        # services in the account.
+        roles = HostRoles(
+            boto3_session, aws_region, SERVICE_NAME
+        ).assert_cant_touch_other_clusters()
+        LOG.info("The hosts' roles %s can't touch other clusters", roles)
+
+        # The registry answers, publishes and serves a module.
+        registry = Tapir(
+            tf_output["registry_url"]["value"],
+            boto3_session.client("dynamodb", region_name=aws_region),
+        )
+        registry.wait_until_answering()
+        version = f"0.1.{int(time.time())}"
+        archive = Tapir.module_archive(f"published by test_module at {version}")
+        registry.publish(TEST_MODULE, version, archive)
+        assert version in registry.versions(
+            TEST_MODULE
+        ), f"{registry.versions(TEST_MODULE)} lacks {version} after publishing it"
+        assert (
+            registry.download(TEST_MODULE, version) == archive
+        ), f"{TEST_MODULE} {version} downloads other bytes than were published"
