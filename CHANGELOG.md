@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.2.0] - 2026-12-10
+
+### Documentation
+
+- Describe alarm_emails, the hosts' new role, and what a container on a host can still reach
+- Describe the upgrade to 3.0.0 as its plan from 2.1.0 shows it
+- List every policy of the hosts' role, as the upgrade's plan shows it
+
+### Features
+
+- Move to terraform-aws-ecs 8.5.2, so the hosts' role loses ecs:* on every resource
+
+### Testing
+
+- Check the hosts' role can't touch other clusters, and that the registry publishes and serves a module
+- Upgrade from 2.1.0, apply it, and fail on any replacement a rolling refresh doesn't make
+- Share the Container Insights log group with test_module, and pass alarm_emails to the format root
+- Empty the archive bucket and its replica before terraform destroy
+- Allow the CloudWatch agent daemon's four replacements in the upgrade
+
 ## [2.1.0] - 2026-12-06
 
 ### Bug Fixes
