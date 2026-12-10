@@ -1,5 +1,105 @@
 # Upgrading
 
+## To 3.0.0
+
+3.0.0 moves from [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs) 6.1.0 to 8.5.2. The ECS
+hosts' IAM role loses `ecs:*` and `ec2:Describe*` on every resource. Until now, whoever controlled a host, or the
+Tapir container on it, could read the commands of every ECS task in the account, and stop, scale or delete every
+service. The ECS module now attaches AWS's `AmazonEC2ContainerServiceforEC2Role` instead: what the ECS agent needs.
+See [Security](security.md#iam) for what the role still allows.
+
+The upgrade needs two changes in your configuration.
+
+### New Required Variable: `alarm_emails`
+
+The ECS module requires addresses for the load balancer's CloudWatch alarms. AWS SNS emails each one a link to
+confirm the subscription; until someone follows it, that address gets no alarms.
+
+```hcl
+module "registry" {
+  source  = "registry.infrahouse.com/infrahouse/registry/aws"
+  version = "3.0.0"
+
+  # ...
+  alarm_emails = ["ops@example.com"]
+}
+```
+
+### Import the Container Insights Log Group
+
+Container Insights is on for the registry's ECS cluster. Before 3.0.0, ECS created its log group,
+`/aws/ecs/containerinsights/<service_name>/performance`, outside Terraform, with 1-day retention. The ECS module
+now creates that group with 365-day retention, and the apply fails with `ResourceAlreadyExistsException` unless
+Terraform imports the existing one. Add an `import` block to your root module for the upgrade, with your module
+block's name in place of `registry`, and your `service_name` (`terraform-registry` by default):
+
+```hcl
+import {
+  to = module.registry.module.ecs.aws_cloudwatch_log_group.container_insights[0]
+  id = "/aws/ecs/containerinsights/terraform-registry/performance"
+}
+```
+
+`import` blocks need Terraform 1.5 or later; the module needs `~> 1.9` anyway. After the apply the block does
+nothing, and you can remove it.
+
+### What the Plan Shows
+
+The module's upgrade test deploys 2.1.0, imports the log group as above, plans the upgrade and applies it. The
+plan:
+
+```text
+Plan: 1 to import, 23 to add, 15 to change, 4 to destroy.
+```
+
+Nothing in this module's own resources changes: the archive bucket, its replica and versioning, the DynamoDB tables,
+Cognito, the client secret, the task role and the registry client roles. Every change is in `module.ecs`.
+
+**Replaced or destroyed: the CloudWatch agent daemon.** The ECS module runs a CloudWatch agent on each host that ships
+the hosts' syslog and dmesg. infrahouse/ecs/aws 7.0.0, the release that drops `ecs:*`, gave the daemon separate task
+and execution roles, and no input keeps the old ones:
+
+- `aws_iam_role.cloudwatch_agent_task_role[0]` is replaced: its name prefix changes from `<service_name>-cw-agent-`
+  to `<service_name>-cw-task-`.
+- `aws_ecs_task_definition.cloudwatch_agent[0]` is replaced by a revision with the new roles and the agent's config
+  in `/etc/ecs-cloudwatch-agent-config.json`.
+- `aws_iam_role_policy_attachment.cloudwatch_policy_attachment[0]` and `ecs_task_execution_policy[0]` are destroyed:
+  `CloudWatchAgentServerPolicy` moves to the new task role, and `AmazonECSTaskExecutionRolePolicy` to the new
+  execution role, `<service_name>-cw-exec-`.
+
+ECS then replaces the daemon's task on each host. Tapir, its task definition and its log groups don't change; the
+hosts' syslog and dmesg stop for a moment on each host.
+
+**Added:**
+
+- `aws_iam_role_policy_attachment.ecs_instance_role`: AWS's `AmazonEC2ContainerServiceforEC2Role` on the hosts' role
+- the CloudWatch agent's execution role and the two policy attachments above, on the new roles
+- four CloudWatch alarms (target response time, success rate, unhealthy hosts, the hosts' CPU), an SNS topic, and a
+  subscription for each address in `alarm_emails`
+- for the load balancer's access-log bucket, `module.pod[0].module.access_log`: a replica bucket in
+  `replication_region` with its policy, public access block and encryption; the replication role, its policy and the
+  replication configuration; versioning on both buckets, which can't be undone; an explicit encryption configuration;
+  and a lifecycle configuration that expires logs after 365 days
+
+**Changed in place:**
+
+- the Container Insights log group, once imported: retention from the 1 day ECS set to 365 days, and tags
+- the hosts' instance profile policy: `ecs:*` and `ec2:Describe*` on every resource are gone, leaving the hosts'
+  log groups
+- Tapir's ECS service: `force_delete` and timeouts only. Its task definition stays.
+- the CloudWatch agent's ECS service: the new task definition and `force_delete`
+- the load balancer: `drop_invalid_header_fields` turns on, so it drops HTTP headers with invalid names; and tags.
+  Terraform's and `curl`'s requests are unaffected.
+- the launch template: new user data (the ECS agent logs at `info`, not `debug`, and the CloudWatch agent's config
+  moves) and an encrypted root volume. Its new version starts the Auto Scaling group's rolling instance refresh,
+  which replaces the hosts one at a time.
+- the Auto Scaling group: the new launch template version, and group metrics
+- tags and descriptions of the ECS cluster, the security group rules, the access-log bucket and its policy, and the
+  hosts' role
+
+The load balancer, its listener and target group, the DNS records and the certificate stay. If your plan replaces or
+destroys anything else, stop and open an issue.
+
 ## From 2.0.0: `environment` Reaches the ECS Hosts
 
 The module now passes `environment` to [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs).

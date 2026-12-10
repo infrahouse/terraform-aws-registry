@@ -112,8 +112,8 @@ versioning of the access-log bucket as well.
 ### `alarm_emails`
 
 Email addresses for the CloudWatch alarms that [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs)
-sets on the registry's load balancer: high latency, a low rate of successful responses, unhealthy hosts. At least
-one address is required.
+sets on the registry's load balancer and hosts: high latency, a low rate of successful responses, unhealthy hosts,
+high CPU on the hosts. At least one address is required.
 
 AWS SNS emails each address a link to confirm its subscription. Until someone follows it, that address gets no
 alarms, and nothing in Terraform shows it: the subscription stays `PendingConfirmation`.

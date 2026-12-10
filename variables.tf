@@ -6,9 +6,9 @@ variable "access_log_force_destroy" {
 
 variable "alarm_emails" {
   description = <<-EOT
-    Email addresses that get the CloudWatch alarms of the registry's load balancer: high latency, low success
-    rate, unhealthy hosts. AWS SNS emails each address a confirmation link; until someone follows it, that address
-    gets no alarms.
+    Email addresses that get the CloudWatch alarms of the registry's load balancer and hosts: high latency, low
+    success rate, unhealthy hosts, high CPU. AWS SNS emails each address a confirmation link; until someone follows
+    it, that address gets no alarms.
   EOT
   type        = list(string)
 
