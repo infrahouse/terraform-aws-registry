@@ -25,6 +25,6 @@ module "registry" {
   # Cognito emails each user a temporary password and adds them to the admin group.
   cognito_users = var.cognito_users
 
-  # The load balancer's CloudWatch alarms go to these addresses.
+  # The CloudWatch alarms of the load balancer and the hosts go to these addresses.
   alarm_emails = var.alarm_emails
 }
