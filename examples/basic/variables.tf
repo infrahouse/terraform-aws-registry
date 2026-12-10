@@ -30,6 +30,11 @@ variable "zone_id" {
   type        = string
 }
 
+variable "alarm_emails" {
+  description = "Addresses for the load balancer's and the ECS service's CloudWatch alarms. Each gets a confirmation email."
+  type        = list(string)
+}
+
 variable "cognito_users" {
   description = "Users who can sign in to the registry web UI."
   type = list(

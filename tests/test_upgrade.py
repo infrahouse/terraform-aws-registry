@@ -279,16 +279,23 @@ def _registry_source(version: str) -> str:
     )
 
 
-def _write_module_tf(source: str, with_replication: bool) -> None:
+def _write_module_tf(
+    source: str, with_replication: bool, with_alarm_emails: bool = False
+) -> None:
     """
     Write the module block of the test root.
 
     :param source: The ``source`` (and ``version``) lines of the module block.
     :param with_replication: Pass ``replication_region``; releases before
         :data:`FIRST_REPLICATING_VERSION` have no such input.
+    :param with_alarm_emails: Pass ``alarm_emails``; this checkout requires it
+        and the releases in :data:`UPGRADE_FROM_VERSIONS` have no such input.
     """
     replication = (
         "  replication_region = var.replication_region\n" if with_replication else ""
+    )
+    alarm_emails = (
+        '  alarm_emails = ["test@example.com"]\n' if with_alarm_emails else ""
     )
     with open(osp.join(TERRAFORM_DIR, MODULE_TF), "w", encoding="utf-8") as fp:
         fp.write(
@@ -303,6 +310,7 @@ def _write_module_tf(source: str, with_replication: bool) -> None:
             "  zone_id          = var.zone_id\n"
             "  access_log_force_destroy = true\n"
             f"{replication}"
+            f"{alarm_emails}"
             "  cognito_users = [\n"
             "    {\n"
             '      email     = "aleks@infrahouse.com"\n'
@@ -328,7 +336,7 @@ def _switch_to_local_source(
     :param upgrade_from_version: The release the root was applied with.
     :param insights: The log group to import.
     """
-    _write_module_tf(LOCAL_SOURCE, with_replication=True)
+    _write_module_tf(LOCAL_SOURCE, with_replication=True, with_alarm_emails=True)
     insights.write_import(TERRAFORM_DIR, CONTAINER_INSIGHTS_ADDRESS)
     try:
         terraform(TERRAFORM_DIR, "init", "-no-color")

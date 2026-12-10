@@ -4,6 +4,29 @@ variable "access_log_force_destroy" {
   default     = false
 }
 
+variable "alarm_emails" {
+  description = <<-EOT
+    Email addresses that get the CloudWatch alarms of the registry's load balancer and ECS service: high latency,
+    low success rate, unhealthy hosts. AWS SNS emails each address a confirmation link; until someone follows it,
+    that address gets no alarms.
+  EOT
+  type        = list(string)
+
+  validation {
+    condition     = length(var.alarm_emails) > 0
+    error_message = "alarm_emails must list at least one email address, for example [\"ops@example.com\"]."
+  }
+
+  validation {
+    condition = alltrue([
+      for email in var.alarm_emails : can(regex("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$", email))
+    ])
+    error_message = <<-EOT
+      alarm_emails must hold email addresses only, such as "ops@example.com". Got: ${jsonencode(var.alarm_emails)}
+    EOT
+  }
+}
+
 variable "ami_id" {
   description = <<-EOT
     Image ID for the ECS hosts, for example one read from an SSM parameter. It must be an ECS-optimized
