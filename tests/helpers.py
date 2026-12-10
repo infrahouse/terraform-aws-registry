@@ -130,7 +130,7 @@ class EcsImages:
     The images that terraform-aws-ecs picks from when ``ami_id`` is null: ECS-optimized Amazon Linux 2023 x86_64
     images published by Amazon. It picks the newest one.
 
-    The filters are those of ``data "aws_ami" "ecs"`` in terraform-aws-ecs 6.1.0.
+    The filters are those of ``data "aws_ami" "ecs"`` in terraform-aws-ecs 6.1.0 and 8.5.2, which are the same.
     """
 
     OWNER = "591542846629"  # Amazon's account that publishes the ECS-optimized images

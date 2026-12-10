@@ -45,7 +45,7 @@ clean: ## clean the repo from cruft
 	rm -rf .pytest_cache site
 	rm -f test_data/registry/terraform.tf test_data/registry/terraform.tfvars
 	rm -f test_data/registry-upgrade/terraform.tf test_data/registry-upgrade/terraform.tfvars
-	rm -f test_data/registry-upgrade/registry.tf test_data/registry-upgrade/tfplan
+	rm -f test_data/registry-upgrade/registry.tf test_data/registry-upgrade/import.tf test_data/registry-upgrade/tfplan
 	find . -name '__pycache__' -exec rm -fr {} +
 	find . -name '.terraform' -exec rm -fr {} +
 	find . -name '.terraform.lock.hcl' -exec rm {} +

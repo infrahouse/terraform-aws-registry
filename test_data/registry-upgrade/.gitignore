@@ -1,3 +1,4 @@
 terraform.tf
 registry.tf
+import.tf
 tfplan
