@@ -31,7 +31,7 @@ variable "zone_id" {
 }
 
 variable "alarm_emails" {
-  description = "Addresses for the load balancer's and the ECS service's CloudWatch alarms. Each gets a confirmation email."
+  description = "Addresses for the load balancer's CloudWatch alarms. AWS SNS emails each a confirmation link."
   type        = list(string)
 }
 

@@ -16,6 +16,9 @@
 | IAM role `registry-node-*` | this module | Task role: the Tapir container's access to the tables and the bucket |
 | IAM roles `ih-tf-<repo>-github` | [infrahouse/github-role/aws](https://github.com/infrahouse/terraform-aws-github-role) | One per `terraform_modules` entry, for publishing from GitHub Actions |
 | CloudWatch log groups `/ecs/development/<service_name>`, `-syslog`, `-dmesg` | [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs) | Tapir container logs and the hosts' syslog and dmesg, kept 365 days |
+| CloudWatch log group `/aws/ecs/containerinsights/<service_name>/performance` | [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs) | Container Insights performance events, kept 365 days |
+| CloudWatch alarms and an SNS topic | [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs) | Latency, success rate and unhealthy hosts of the load balancer, emailed to `alarm_emails` |
+| IAM role `<service_name>-instance-*` | [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs) | The ECS hosts' role: AWS's `AmazonEC2ContainerServiceforEC2Role` and the hosts' log groups |
 
 ## Signing In to the Web UI
 

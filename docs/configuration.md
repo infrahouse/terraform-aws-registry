@@ -10,6 +10,7 @@
 | [`zone_id`](#zone_id) | `string` | n/a | yes |
 | [`cognito_users`](#cognito_users) | `list(object)` | n/a | yes |
 | [`replication_region`](#replication_region) | `string` | n/a | yes |
+| [`alarm_emails`](#alarm_emails) | `list(string)` | n/a | yes |
 | [`registry_hostname`](#registry_hostname) | `string` | `"registry"` | no |
 | [`service_name`](#service_name) | `string` | `"terraform-registry"` | no |
 | [`task_min_count`](#task_min_count-and-task_max_count) | `number` | `2` | no |
@@ -40,8 +41,8 @@ environment = "production"
 
 ### `subnets_frontend`
 
-Subnets for the internet-facing load balancer. They must be public subnets in at least two availability zones.
-The module also uses the VPC of the first subnet to look up the internet gateway.
+Subnets for the internet-facing load balancer. They must be public subnets in at least two availability zones,
+in a VPC with an internet gateway.
 
 ```hcl
 subnets_frontend = module.network.subnet_public_ids
@@ -100,9 +101,26 @@ overwritten or deleted keeps its earlier version.
 replication_region = "us-east-1"
 ```
 
+The bucket with the load balancer's access logs replicates to this region too, since 3.0.0:
+[infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs) requires a replica for it. That turns on
+versioning of the access-log bucket as well.
+
 !!! note
     S3 replicates objects written after replication is turned on. When you upgrade an existing registry, the
     archives published before the upgrade are not copied — see [Upgrading](upgrading.md).
+
+### `alarm_emails`
+
+Email addresses for the CloudWatch alarms that [infrahouse/ecs/aws](https://github.com/infrahouse/terraform-aws-ecs)
+sets on the registry's load balancer: high latency, a low rate of successful responses, unhealthy hosts. At least
+one address is required.
+
+AWS SNS emails each address a link to confirm its subscription. Until someone follows it, that address gets no
+alarms, and nothing in Terraform shows it: the subscription stays `PendingConfirmation`.
+
+```hcl
+alarm_emails = ["ops@example.com"]
+```
 
 ### `registry_hostname`
 
