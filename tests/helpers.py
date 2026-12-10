@@ -5,6 +5,7 @@ run Terraform in it, and look up the images the hosts can run.
 
 import json
 import os
+import time
 from os import path as osp
 from shutil import rmtree
 from subprocess import PIPE, STDOUT, CompletedProcess, run
@@ -186,3 +187,102 @@ class EcsImages:
             raise LookupError(f"No images owned by {self.OWNER} match {self.FILTERS}")
         images.sort(key=lambda image: image["CreationDate"], reverse=True)
         return [image["ImageId"] for image in images]
+
+
+class ContainerInsightsLogGroup:
+    """
+    The log group Container Insights writes a cluster's performance events to.
+    ECS creates it when the cluster first reports, unless Terraform has.
+    """
+
+    CREATE_TIMEOUT = 900
+    POLL_INTERVAL = 15
+
+    def __init__(self, logs_client: BaseClient, cluster: str):
+        """
+        :param logs_client: Boto3 CloudWatch Logs client in the region the registry runs in.
+        :param cluster: Name of the ECS cluster.
+        """
+        self._logs_client = logs_client
+        self._cluster = cluster
+
+    # --- Public properties ---
+
+    @property
+    def name(self) -> str:
+        """
+        :return: ``/aws/ecs/containerinsights/<cluster>/performance``.
+        """
+        return f"/aws/ecs/containerinsights/{self._cluster}/performance"
+
+    # --- Public methods ---
+
+    def delete_leftover(self) -> None:
+        """
+        Delete the log group if an earlier test left it behind.
+
+        terraform-aws-ecs 8.5.1 and earlier, the registry's 2.1.0 and earlier
+        among them, could destroy the group before the cluster; ECS then
+        recreated it outside Terraform's state. This checkout creates the
+        group, and fails if it exists.
+        """
+        if self.exists():
+            LOG.info("Deleting %s, left by an earlier test", self.name)
+            self._logs_client.delete_log_group(logGroupName=self.name)
+
+    def exists(self) -> bool:
+        """
+        :return: True if the log group exists.
+        """
+        groups = self._logs_client.describe_log_groups(logGroupNamePrefix=self.name)[
+            "logGroups"
+        ]
+        return any(group["logGroupName"] == self.name for group in groups)
+
+    def wait_until_created(
+        self, timeout: int = CREATE_TIMEOUT, poll_interval: int = POLL_INTERVAL
+    ) -> None:
+        """
+        Wait until ECS creates the log group.
+
+        :param timeout: How long to wait, in seconds.
+        :param poll_interval: Seconds between checks.
+        :raise TimeoutError: If the log group doesn't appear in time.
+        """
+        deadline = time.monotonic() + timeout
+        while not self.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"ECS didn't create {self.name} in {timeout} seconds"
+                )
+            LOG.info("Waiting for ECS to create %s", self.name)
+            time.sleep(poll_interval)
+        LOG.info("%s exists", self.name)
+
+    def write_import(self, terraform_dir: str, file_name: str, address: str) -> None:
+        """
+        Write an ``import`` block for the log group into a root module, as a
+        caller does when upgrading.
+
+        :param terraform_dir: Path to the root module.
+        :param file_name: Name of the file to write, in ``terraform_dir``.
+        :param address: Address of the log group's resource.
+        """
+        with open(osp.join(terraform_dir, file_name), "w", encoding="utf-8") as fp:
+            fp.write(f'import {{\n  to = {address}\n  id = "{self.name}"\n}}\n')
+        # make lint runs terraform fmt -check -recursive, which also reads this generated file.
+        terraform(terraform_dir, "fmt", file_name)
+
+    # --- Public static methods ---
+
+    @staticmethod
+    def remove_import(terraform_dir: str, file_name: str) -> None:
+        """
+        Remove the ``import`` block that :meth:`write_import` wrote, if any.
+
+        :param terraform_dir: Path to the root module.
+        :param file_name: Name of the file :meth:`write_import` wrote.
+        """
+        file_path = osp.join(terraform_dir, file_name)
+        if osp.isfile(file_path):
+            os.remove(file_path)

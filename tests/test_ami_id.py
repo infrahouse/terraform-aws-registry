@@ -106,6 +106,7 @@ class FormatRoot:
                       zone_id            = "Z00000000000000000000"
                       replication_region = "us-east-1"
                       cognito_users      = []
+                      alarm_emails       = ["test@example.com"]
                       ami_id             = {json.dumps(ami_id)}
                     }}
                     """))
