@@ -7,3 +7,7 @@ output "registry_url" {
 output "asg_name" {
   value = module.registry.asg_name
 }
+
+output "bucket_name" {
+  value = module.registry.bucket_name
+}

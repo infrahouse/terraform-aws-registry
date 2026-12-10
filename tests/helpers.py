@@ -6,13 +6,16 @@ run Terraform in it, and look up the images the hosts can run.
 import json
 import os
 import time
+from contextlib import contextmanager
 from os import path as osp
 from shutil import rmtree
 from subprocess import PIPE, STDOUT, CompletedProcess, run
 from textwrap import dedent
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
+from boto3 import Session
 from botocore.client import BaseClient
+from botocore.exceptions import ClientError
 
 from tests.conftest import LOG
 
@@ -286,3 +289,141 @@ class ContainerInsightsLogGroup:
         file_path = osp.join(terraform_dir, file_name)
         if osp.isfile(file_path):
             os.remove(file_path)
+
+
+class ArchiveBuckets:
+    """
+    The bucket with module archives and its replica, if any.
+
+    The module never lets Terraform delete them while they hold objects, so a
+    test that publishes a module empties them before ``terraform destroy``.
+    It waits for S3 to replicate what was published first: a version that
+    reaches the replica after the replica is emptied would fail the destroy.
+    """
+
+    REPLICATION_TIMEOUT = 900
+    POLL_INTERVAL = 15
+
+    def __init__(self, boto3_session: Session, aws_region: str, bucket_name: str):
+        """
+        :param boto3_session: Session in the test account.
+        :param aws_region: Region of the archive bucket.
+        :param bucket_name: Name of the archive bucket.
+        """
+        self._boto3_session = boto3_session
+        self._aws_region = aws_region
+        self._bucket_name = bucket_name
+
+    # --- Public methods ---
+
+    def empty(self) -> None:
+        """
+        Delete every object version and delete marker in the archive bucket
+        and its replica, once replication of the archive bucket's objects has
+        finished.
+
+        :raise TimeoutError: If replication doesn't finish in time.
+        """
+        replica = self._replica()
+        if replica:
+            self._wait_for_replication()
+        self._delete_versions(self._s3(self._aws_region), self._bucket_name)
+        if replica:
+            replica_name, replica_region = replica
+            self._delete_versions(self._s3(replica_region), replica_name)
+
+    @contextmanager
+    def emptied_on_exit(self, enabled: bool) -> Iterator[None]:
+        """
+        Run a block, then :meth:`empty` the buckets, whether the block fails or not.
+
+        :param enabled: Empty the buckets; false keeps them, as ``--keep-after`` does.
+        """
+        try:
+            yield
+        finally:
+            if enabled:
+                self.empty()
+
+    # --- Private methods ---
+
+    def _replica(self) -> Optional[Tuple[str, str]]:
+        """
+        Find the bucket the archive bucket replicates to.
+
+        :return: Its name and region, or None if the archive bucket doesn't replicate.
+        """
+        s3_client = self._s3(self._aws_region)
+        try:
+            rules = s3_client.get_bucket_replication(Bucket=self._bucket_name)[
+                "ReplicationConfiguration"
+            ]["Rules"]
+        except ClientError as err:
+            if err.response["Error"]["Code"] == "ReplicationConfigurationNotFoundError":
+                return None
+            raise
+        name = rules[0]["Destination"]["Bucket"].split(":::")[-1]
+        # get_bucket_location says None for us-east-1.
+        region = (
+            s3_client.get_bucket_location(Bucket=name)["LocationConstraint"]
+            or "us-east-1"
+        )
+        return name, region
+
+    def _s3(self, region: str) -> BaseClient:
+        return self._boto3_session.client("s3", region_name=region)
+
+    def _wait_for_replication(self) -> None:
+        """
+        Wait until no object in the archive bucket is pending replication.
+
+        :raise TimeoutError: If some still are after :attr:`REPLICATION_TIMEOUT` seconds.
+        """
+        s3_client = self._s3(self._aws_region)
+        deadline = time.monotonic() + self.REPLICATION_TIMEOUT
+        while True:
+            pending = [
+                item["Key"]
+                for page in s3_client.get_paginator("list_objects_v2").paginate(
+                    Bucket=self._bucket_name
+                )
+                for item in page.get("Contents", [])
+                if s3_client.head_object(Bucket=self._bucket_name, Key=item["Key"]).get(
+                    "ReplicationStatus"
+                )
+                == "PENDING"
+            ]
+            if not pending:
+                return
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"{pending} in {self._bucket_name} still pending replication "
+                    f"after {self.REPLICATION_TIMEOUT} seconds"
+                )
+            LOG.info("Waiting for S3 to replicate %s", pending)
+            time.sleep(self.POLL_INTERVAL)
+
+    # --- Private static methods ---
+
+    @staticmethod
+    def _delete_versions(s3_client: BaseClient, bucket_name: str) -> None:
+        """
+        Delete every object version and delete marker in a bucket.
+
+        :param s3_client: Boto3 S3 client in the bucket's region.
+        :param bucket_name: The bucket.
+        """
+        for page in s3_client.get_paginator("list_object_versions").paginate(
+            Bucket=bucket_name
+        ):
+            objects = [
+                {"Key": item["Key"], "VersionId": item["VersionId"]}
+                for item in page.get("Versions", []) + page.get("DeleteMarkers", [])
+            ]
+            if objects:
+                s3_client.delete_objects(
+                    Bucket=bucket_name, Delete={"Objects": objects, "Quiet": True}
+                )
+                LOG.info(
+                    "Deleted %d object versions from %s", len(objects), bucket_name
+                )

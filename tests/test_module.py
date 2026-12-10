@@ -13,6 +13,7 @@ from tests.conftest import (
 from tests.helpers import (
     ENVIRONMENT,
     SERVICE_NAME,
+    ArchiveBuckets,
     ContainerInsightsLogGroup,
     EcsImages,
     prepare_registry_root,
@@ -257,72 +258,77 @@ def test_module(
         destroy_after=not keep_after,
         json_output=True,
     ) as tf_output:
-        LOG.info(json.dumps(tf_output, indent=4))
-        cleanup_ecs_task_definitions(SERVICE_NAME)
-
-        asg_name = tf_output["asg_name"]["value"]
-        instance_ids = get_asg_instance_ids(autoscaling_client, asg_name)
-        assert instance_ids, f"Auto Scaling group {asg_name} has no instances"
-
-        host_images = HostImages(autoscaling_client, ec2_client, asg_name)
-        launch_template_image = host_images.launch_template_image_id()
-        if pass_ami_id:
-            expected_images = {ami_id}
-        else:
-            # If AWS publishes an image while the test runs, the lookup may have picked either one.
-            expected_images = {newest_before_apply, images.newest()}
-        assert (
-            launch_template_image in expected_images
-        ), f"The launch template of {asg_name} has {launch_template_image}, expected one of {expected_images}"
-        for instance_id, image_id in host_images.instance_image_ids(
-            instance_ids
-        ).items():
-            assert (
-                image_id == launch_template_image
-            ), f"{instance_id} runs {image_id}, not {launch_template_image}"
-
-        # Amazon Linux 2 is discontinued. The hosts must run the AL2023 ECS-optimized AMI.
-        image_names = get_image_names(ec2_client, instance_ids)
-        LOG.info("AMIs of the ECS container instances: %s", image_names)
-        for instance_id, image_name in image_names.items():
-            assert image_name.startswith(
-                AL2023_ECS_AMI_PREFIX
-            ), f"{instance_id} runs {image_name}, not an {AL2023_ECS_AMI_PREFIX}* image"
-
-        # The hosts belong to the caller's environment, not to terraform-aws-ecs's default one.
-        instance_tags = get_instance_tags(ec2_client, instance_ids)
-        for instance_id, tags in instance_tags.items():
-            assert (
-                tags.get("environment") == ENVIRONMENT
-            ), f"{instance_id} has environment tag {tags.get('environment')!r}, not {ENVIRONMENT!r}"
-
-        # A host on a new OS that boots but never joins the cluster can't run Tapir.
-        registered = wait_for_container_instances(
-            boto3_session.client("ecs", region_name=aws_region),
-            cluster=SERVICE_NAME,
-            instance_ids=instance_ids,
+        archives = ArchiveBuckets(
+            boto3_session, aws_region, tf_output["bucket_name"]["value"]
         )
-        LOG.info("Container instances in cluster %s: %s", SERVICE_NAME, registered)
+        # The module published below stays in the archive bucket, which Terraform won't delete with it.
+        with archives.emptied_on_exit(enabled=not keep_after):
+            LOG.info(json.dumps(tf_output, indent=4))
+            cleanup_ecs_task_definitions(SERVICE_NAME)
 
-        # Whoever controls a host, or a container on it, gets the hosts' role. It must not reach other
-        # services in the account.
-        roles = HostRoles(
-            boto3_session, aws_region, SERVICE_NAME
-        ).assert_cant_touch_other_clusters()
-        LOG.info("The hosts' roles %s can't touch other clusters", roles)
+            asg_name = tf_output["asg_name"]["value"]
+            instance_ids = get_asg_instance_ids(autoscaling_client, asg_name)
+            assert instance_ids, f"Auto Scaling group {asg_name} has no instances"
 
-        # The registry answers, publishes and serves a module.
-        registry = Tapir(
-            tf_output["registry_url"]["value"],
-            boto3_session.client("dynamodb", region_name=aws_region),
-        )
-        registry.wait_until_answering()
-        version = f"0.1.{int(time.time())}"
-        archive = Tapir.module_archive(f"published by test_module at {version}")
-        registry.publish(TEST_MODULE, version, archive)
-        assert version in registry.versions(
-            TEST_MODULE
-        ), f"{registry.versions(TEST_MODULE)} lacks {version} after publishing it"
-        assert (
-            registry.download(TEST_MODULE, version) == archive
-        ), f"{TEST_MODULE} {version} downloads other bytes than were published"
+            host_images = HostImages(autoscaling_client, ec2_client, asg_name)
+            launch_template_image = host_images.launch_template_image_id()
+            if pass_ami_id:
+                expected_images = {ami_id}
+            else:
+                # If AWS publishes an image while the test runs, the lookup may have picked either one.
+                expected_images = {newest_before_apply, images.newest()}
+            assert (
+                launch_template_image in expected_images
+            ), f"The launch template of {asg_name} has {launch_template_image}, expected one of {expected_images}"
+            for instance_id, image_id in host_images.instance_image_ids(
+                instance_ids
+            ).items():
+                assert (
+                    image_id == launch_template_image
+                ), f"{instance_id} runs {image_id}, not {launch_template_image}"
+
+            # Amazon Linux 2 is discontinued. The hosts must run the AL2023 ECS-optimized AMI.
+            image_names = get_image_names(ec2_client, instance_ids)
+            LOG.info("AMIs of the ECS container instances: %s", image_names)
+            for instance_id, image_name in image_names.items():
+                assert image_name.startswith(
+                    AL2023_ECS_AMI_PREFIX
+                ), f"{instance_id} runs {image_name}, not an {AL2023_ECS_AMI_PREFIX}* image"
+
+            # The hosts belong to the caller's environment, not to terraform-aws-ecs's default one.
+            instance_tags = get_instance_tags(ec2_client, instance_ids)
+            for instance_id, tags in instance_tags.items():
+                assert (
+                    tags.get("environment") == ENVIRONMENT
+                ), f"{instance_id} has environment tag {tags.get('environment')!r}, not {ENVIRONMENT!r}"
+
+            # A host on a new OS that boots but never joins the cluster can't run Tapir.
+            registered = wait_for_container_instances(
+                boto3_session.client("ecs", region_name=aws_region),
+                cluster=SERVICE_NAME,
+                instance_ids=instance_ids,
+            )
+            LOG.info("Container instances in cluster %s: %s", SERVICE_NAME, registered)
+
+            # Whoever controls a host, or a container on it, gets the hosts' role. It must not reach other
+            # services in the account.
+            roles = HostRoles(
+                boto3_session, aws_region, SERVICE_NAME
+            ).assert_cant_touch_other_clusters()
+            LOG.info("The hosts' roles %s can't touch other clusters", roles)
+
+            # The registry answers, publishes and serves a module.
+            registry = Tapir(
+                tf_output["registry_url"]["value"],
+                boto3_session.client("dynamodb", region_name=aws_region),
+            )
+            registry.wait_until_answering()
+            version = f"0.1.{int(time.time())}"
+            archive = Tapir.module_archive(f"published by test_module at {version}")
+            registry.publish(TEST_MODULE, version, archive)
+            assert version in registry.versions(
+                TEST_MODULE
+            ), f"{registry.versions(TEST_MODULE)} lacks {version} after publishing it"
+            assert (
+                registry.download(TEST_MODULE, version) == archive
+            ), f"{TEST_MODULE} {version} downloads other bytes than were published"

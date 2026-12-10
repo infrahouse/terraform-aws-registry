@@ -21,6 +21,7 @@ from pytest_infrahouse import terraform_apply
 from tests.conftest import LOG
 from tests.helpers import (
     SERVICE_NAME,
+    ArchiveBuckets,
     ContainerInsightsLogGroup,
     EcsImages,
     prepare_registry_root,
@@ -173,75 +174,80 @@ def test_upgrade_keeps_serving(
         destroy_after=not keep_after,
         json_output=True,
     ) as tf_output:
-        cleanup_ecs_task_definitions(SERVICE_NAME)
-        bucket_name = tf_output["bucket_name"]["value"]
-        LOG.info("%s created archive bucket %s", upgrade_from_version, bucket_name)
-
-        registry = Tapir(
-            tf_output["registry_url"]["value"],
-            boto3_session.client("dynamodb", region_name=aws_region),
+        archives = ArchiveBuckets(
+            boto3_session, aws_region, tf_output["bucket_name"]["value"]
         )
-        registry.wait_until_answering()
-        archive = Tapir.module_archive(f"published on {upgrade_from_version}")
-        registry.publish(TEST_MODULE, PUBLISHED_VERSION, archive)
+        # The module published below stays in the archive bucket, which Terraform won't delete with it.
+        with archives.emptied_on_exit(enabled=not keep_after):
+            cleanup_ecs_task_definitions(SERVICE_NAME)
+            bucket_name = tf_output["bucket_name"]["value"]
+            LOG.info("%s created archive bucket %s", upgrade_from_version, bucket_name)
 
-        # In a running registry, ECS created the group long ago. Wait for it here, so the plan imports it
-        # rather than racing ECS to create it.
-        insights.wait_until_created()
-        _switch_to_local_source(upgrade_from_version, insights)
-        result = terraform(
-            TERRAFORM_DIR,
-            "plan",
-            "-var-file=terraform.tfvars",
-            "-input=false",
-            "-no-color",
-            "-detailed-exitcode",
-            f"-out={PLAN_FILE}",
-            check=False,
-        )
-        assert (
-            result.returncode == 2
-        ), f"Expected a plan with changes (exit code 2), got {result.returncode}"
+            registry = Tapir(
+                tf_output["registry_url"]["value"],
+                boto3_session.client("dynamodb", region_name=aws_region),
+            )
+            registry.wait_until_answering()
+            archive = Tapir.module_archive(f"published on {upgrade_from_version}")
+            registry.publish(TEST_MODULE, PUBLISHED_VERSION, archive)
 
-        plan_json = _plan_json()
-        changes = _managed_changes(plan_json)
-        LOG.info(
-            "Upgrading from %s changes:\n%s",
-            upgrade_from_version,
-            "\n".join(_describe(change) for change in changes.values()),
-        )
+            # In a running registry, ECS created the group long ago. Wait for it here, so the plan imports it
+            # rather than racing ECS to create it.
+            insights.wait_until_created()
+            _switch_to_local_source(upgrade_from_version, insights)
+            result = terraform(
+                TERRAFORM_DIR,
+                "plan",
+                "-var-file=terraform.tfvars",
+                "-input=false",
+                "-no-color",
+                "-detailed-exitcode",
+                f"-out={PLAN_FILE}",
+                check=False,
+            )
+            assert (
+                result.returncode == 2
+            ), f"Expected a plan with changes (exit code 2), got {result.returncode}"
 
-        plan = UpgradePlan(plan_json, upgrade_from_version)
-        plan.assert_keeps(KEPT_TYPES)
-        plan.assert_deletes_only(ALLOWED_DELETES)
-        plan.assert_imports(CONTAINER_INSIGHTS_ADDRESS)
-        _assert_archive_bucket_kept(changes, bucket_name, upgrade_from_version)
-        if not _replicates(upgrade_from_version):
-            _assert_replication_added(changes, replication_region)
-        if _version_key(upgrade_from_version) >= _version_key(FIRST_AL2023_VERSION):
-            newest = images.newest()
-            HostImagePlan(changes).assert_kept(
+            plan_json = _plan_json()
+            changes = _managed_changes(plan_json)
+            LOG.info(
+                "Upgrading from %s changes:\n%s",
                 upgrade_from_version,
-                published_image=newest if newest != newest_at_apply else None,
+                "\n".join(_describe(change) for change in changes.values()),
             )
 
-        terraform(TERRAFORM_DIR, "apply", "-input=false", "-no-color", PLAN_FILE)
+            plan = UpgradePlan(plan_json, upgrade_from_version)
+            plan.assert_keeps(KEPT_TYPES)
+            plan.assert_deletes_only(ALLOWED_DELETES)
+            plan.assert_imports(CONTAINER_INSIGHTS_ADDRESS)
+            _assert_archive_bucket_kept(changes, bucket_name, upgrade_from_version)
+            if not _replicates(upgrade_from_version):
+                _assert_replication_added(changes, replication_region)
+            if _version_key(upgrade_from_version) >= _version_key(FIRST_AL2023_VERSION):
+                newest = images.newest()
+                HostImagePlan(changes).assert_kept(
+                    upgrade_from_version,
+                    published_image=newest if newest != newest_at_apply else None,
+                )
 
-        registry.wait_until_answering()
-        assert registry.download(TEST_MODULE, PUBLISHED_VERSION) == archive, (
-            f"After upgrading from {upgrade_from_version}, {TEST_MODULE} "
-            f"{PUBLISHED_VERSION} downloads other bytes than were published"
-        )
-        roles = HostRoles(
-            boto3_session, aws_region, SERVICE_NAME
-        ).assert_cant_touch_other_clusters()
-        LOG.info(
-            "Upgraded from %s: the registry serves %s %s; the hosts' roles %s can't touch other clusters",
-            upgrade_from_version,
-            TEST_MODULE,
-            PUBLISHED_VERSION,
-            roles,
-        )
+            terraform(TERRAFORM_DIR, "apply", "-input=false", "-no-color", PLAN_FILE)
+
+            registry.wait_until_answering()
+            assert registry.download(TEST_MODULE, PUBLISHED_VERSION) == archive, (
+                f"After upgrading from {upgrade_from_version}, {TEST_MODULE} "
+                f"{PUBLISHED_VERSION} downloads other bytes than were published"
+            )
+            roles = HostRoles(
+                boto3_session, aws_region, SERVICE_NAME
+            ).assert_cant_touch_other_clusters()
+            LOG.info(
+                "Upgraded from %s: the registry serves %s %s; the hosts' roles %s can't touch other clusters",
+                upgrade_from_version,
+                TEST_MODULE,
+                PUBLISHED_VERSION,
+                roles,
+            )
 
 
 def _replicates(version: str) -> bool:
