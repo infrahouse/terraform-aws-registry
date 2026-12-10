@@ -1,17 +1,24 @@
 """
 Upgrade an existing registry from a released version to this checkout.
 
-The archive bucket holds the only copy of every published module version, so
-the upgrade must never delete or replace it. The test deploys the released
-module, points the root module at this checkout, and reads the plan.
+Terraform's ``init`` downloads modules from the registry, so a registry that
+stops serving can't be fixed by reverting the upgrade. And the archive bucket
+holds the only copy of every published module version. So the upgrade may
+replace or destroy nothing but what a rolling refresh of the hosts replaces.
+The test deploys the released module, publishes a module to it, points the
+root module at this checkout, reads the plan, applies it, and downloads the
+module again.
 """
 
 import json
+import os
 from os import path as osp
 from subprocess import PIPE, CalledProcessError, run
+import time
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 import pytest
+from botocore.client import BaseClient
 from pytest_infrahouse import terraform_apply
 
 from tests.conftest import LOG
@@ -22,11 +29,13 @@ from tests.helpers import (
     replica_region_for,
     terraform,
 )
+from tests.host_role import HostRoles
+from tests.tapir import Tapir
 
-# Releases to upgrade from. aws-control-493370826424 moves from 0.5.0 to 2.0.0,
-# the latest release. 0.5.0 and 1.0.0 have no replication, so upgrading from
-# them turns it on.
-UPGRADE_FROM_VERSIONS = ["0.5.0", "1.0.0", "2.0.0"]
+# Releases to upgrade from. aws-control-493370826424 runs 2.1.0, the latest
+# release. 0.5.0 and 1.0.0 have no replication, so upgrading from them turns
+# it on.
+UPGRADE_FROM_VERSIONS = ["0.5.0", "1.0.0", "2.0.0", "2.1.0"]
 
 # The first release that replicates the archives and takes replication_region.
 FIRST_REPLICATING_VERSION = "2.0.0"
@@ -39,20 +48,59 @@ LOCAL_SOURCE = 'source = "./../../"'
 
 TERRAFORM_DIR = osp.join("test_data", "registry-upgrade")
 MODULE_TF = "registry.tf"
+IMPORT_TF = "import.tf"
 PLAN_FILE = "tfplan"
+
+# The module published to the released registry, and downloaded after the upgrade.
+TEST_MODULE = "infrahouse/registry-test/aws"
+PUBLISHED_VERSION = "0.1.0"
 
 BUCKET_MODULE = "module.registry.module.terraform-registry-bucket"
 ARCHIVE_BUCKET = f"{BUCKET_MODULE}.aws_s3_bucket.this"
 
-# The ECS module and the modules in it. Its log groups hold up to a year of Tapir and host logs,
-# and a log group with a new name replaces the old one, deleting its logs.
+# The ECS module and the modules in it.
 ECS_MODULE = "module.registry.module.ecs"
 
-# What the bucket module may delete or replace in the upgrade: what s3-bucket's
-# own upgrade notes say it does. They say nothing is replaced ("Upgrading from
-# 0.9.0 or earlier ... Nothing is replaced", docs/configuration.md of
-# terraform-aws-s3-bucket 0.10.0), so nothing may be.
-BUCKET_MODULE_ALLOWED_DELETES: FrozenSet[str] = frozenset()
+# terraform-aws-ecs 7.12.0 and later manage the log group Container Insights
+# writes to. ECS created it for the released registry, so the upgrade imports
+# it, as docs/upgrading.md tells callers to.
+CONTAINER_INSIGHTS_ADDRESS = (
+    f"{ECS_MODULE}.aws_cloudwatch_log_group.container_insights[0]"
+)
+
+# What the upgrade may replace or destroy: what a rolling refresh of the hosts
+# replaces. The launch template gets a new version, which is an update, and the
+# Auto Scaling group replaces the instances, which aren't in Terraform's state.
+# So nothing may be. A resource added here needs a reason in docs/upgrading.md.
+ALLOWED_DELETES: FrozenSet[str] = frozenset()
+
+# What the upgrade must keep whatever ALLOWED_DELETES says: the archives and
+# their index, sign-in, the client secret, and the name, certificate and load
+# balancer that clients reach the registry through.
+KEPT_TYPES: FrozenSet[str] = frozenset(
+    {
+        "aws_s3_bucket",
+        "aws_s3_bucket_versioning",
+        "aws_dynamodb_table",
+        "aws_cognito_user_pool",
+        "aws_cognito_user_pool_client",
+        "aws_cognito_user_pool_domain",
+        "aws_cognito_user",
+        "aws_cognito_user_group",
+        "aws_cognito_user_in_group",
+        "aws_secretsmanager_secret",
+        "aws_secretsmanager_secret_version",
+        "aws_lb",
+        "aws_alb",
+        "aws_lb_listener",
+        "aws_alb_listener",
+        "aws_lb_target_group",
+        "aws_alb_target_group",
+        "aws_route53_record",
+        "aws_acm_certificate",
+        "aws_acm_certificate_validation",
+    }
+)
 
 # Replication must actually come on: the upgrade adds the replica and points
 # the archive bucket at it, which needs versioning on the archive bucket.
@@ -72,27 +120,30 @@ BUCKET_MODULE_EXPECTED_CREATES: FrozenSet[str] = frozenset(
     UPGRADE_FROM_VERSIONS,
     ids=[f"from-{version}" for version in UPGRADE_FROM_VERSIONS],
 )
-def test_upgrade_keeps_archive_bucket(
+def test_upgrade_keeps_serving(
     service_network: Dict,
     subzone: Dict,
     aws_region: str,
     keep_after: bool,
     test_role_arn: str,
     cleanup_ecs_task_definitions,
+    boto3_session,
     ec2_client,
     aws_provider_version: str,
     upgrade_from_version: str,
 ) -> None:
     """
-    Apply a released version, switch to this checkout and plan the upgrade.
+    Apply a released version, publish a module, switch to this checkout, plan
+    the upgrade, apply it, and download the module.
 
-    No ``aws_s3_bucket`` in the bucket module may be deleted or replaced, and
-    the bucket module may delete nothing that s3-bucket's upgrade notes don't
-    list. Nothing in the ECS module may be deleted or replaced either: the test
-    roots' environment isn't the ECS module's default, so log groups named
-    after the environment would be replaced. From 1.0.0 on, the hosts' image
-    must not change: the test root leaves ``ami_id`` unset. The plan isn't
-    applied. Every change it has is logged.
+    The plan may replace or destroy nothing outside :data:`ALLOWED_DELETES`,
+    and nothing of :data:`KEPT_TYPES` at all. The archive bucket keeps its
+    name. From 1.0.0 on, the hosts' image must not change: the test root
+    leaves ``ami_id`` unset. Every change the plan has is logged.
+
+    After the apply, the registry serves the module published before the
+    upgrade, and the hosts' role has no ``ecs:*``: IAM's policy simulator
+    denies it other clusters' tasks and services.
 
     This test, for each version, and ``test_module`` deploy registries with the
     same names (DynamoDB tables, DNS record), so with ``--keep-after`` run one
@@ -106,7 +157,7 @@ def test_upgrade_keeps_archive_bucket(
         service_network,
         subzone,
         test_role_arn,
-        generated=(MODULE_TF, PLAN_FILE),
+        generated=(MODULE_TF, IMPORT_TF, PLAN_FILE),
         extra_tfvars={"replication_region": replication_region},
     )
     _write_module_tf(
@@ -115,6 +166,9 @@ def test_upgrade_keeps_archive_bucket(
     )
     images = EcsImages(ec2_client)
     newest_at_apply = images.newest()
+    insights = ContainerInsightsLogGroup(
+        boto3_session.client("logs", region_name=aws_region), SERVICE_NAME
+    )
 
     with terraform_apply(
         TERRAFORM_DIR,
@@ -125,7 +179,18 @@ def test_upgrade_keeps_archive_bucket(
         bucket_name = tf_output["bucket_name"]["value"]
         LOG.info("%s created archive bucket %s", upgrade_from_version, bucket_name)
 
-        _switch_to_local_source(upgrade_from_version)
+        registry = Tapir(
+            tf_output["registry_url"]["value"],
+            boto3_session.client("dynamodb", region_name=aws_region),
+        )
+        registry.wait_until_answering()
+        archive = Tapir.module_archive(f"published on {upgrade_from_version}")
+        registry.publish(TEST_MODULE, PUBLISHED_VERSION, archive)
+
+        # In a running registry, ECS created the group long ago. Wait for it here, so the plan imports it
+        # rather than racing ECS to create it.
+        insights.wait_until_created()
+        _switch_to_local_source(upgrade_from_version, insights)
         result = terraform(
             TERRAFORM_DIR,
             "plan",
@@ -140,16 +205,19 @@ def test_upgrade_keeps_archive_bucket(
             result.returncode == 2
         ), f"Expected a plan with changes (exit code 2), got {result.returncode}"
 
-        changes = _managed_changes(_plan_json())
+        plan_json = _plan_json()
+        changes = _managed_changes(plan_json)
         LOG.info(
             "Upgrading from %s changes:\n%s",
             upgrade_from_version,
             "\n".join(_describe(change) for change in changes.values()),
         )
 
+        plan = UpgradePlan(plan_json, upgrade_from_version)
+        plan.assert_keeps(KEPT_TYPES)
+        plan.assert_deletes_only(ALLOWED_DELETES)
+        plan.assert_imports(CONTAINER_INSIGHTS_ADDRESS)
         _assert_archive_bucket_kept(changes, bucket_name, upgrade_from_version)
-        _assert_bucket_module_deletes_nothing(changes, upgrade_from_version)
-        _assert_ecs_module_deletes_nothing(changes, upgrade_from_version)
         if not _replicates(upgrade_from_version):
             _assert_replication_added(changes, replication_region)
         if _version_key(upgrade_from_version) >= _version_key(FIRST_AL2023_VERSION):
@@ -158,6 +226,24 @@ def test_upgrade_keeps_archive_bucket(
                 upgrade_from_version,
                 published_image=newest if newest != newest_at_apply else None,
             )
+
+        terraform(TERRAFORM_DIR, "apply", "-input=false", "-no-color", PLAN_FILE)
+
+        registry.wait_until_answering()
+        assert registry.download(TEST_MODULE, PUBLISHED_VERSION) == archive, (
+            f"After upgrading from {upgrade_from_version}, {TEST_MODULE} "
+            f"{PUBLISHED_VERSION} downloads other bytes than were published"
+        )
+        roles = HostRoles(
+            boto3_session, aws_region, SERVICE_NAME
+        ).assert_cant_touch_other_clusters()
+        LOG.info(
+            "Upgraded from %s: the registry serves %s %s; the hosts' roles %s can't touch other clusters",
+            upgrade_from_version,
+            TEST_MODULE,
+            PUBLISHED_VERSION,
+            roles,
+        )
 
 
 def _replicates(version: str) -> bool:
@@ -229,19 +315,25 @@ def _write_module_tf(source: str, with_replication: bool) -> None:
     terraform(TERRAFORM_DIR, "fmt", MODULE_TF)
 
 
-def _switch_to_local_source(upgrade_from_version: str) -> None:
+def _switch_to_local_source(
+    upgrade_from_version: str, insights: "ContainerInsightsLogGroup"
+) -> None:
     """
-    Point the module block at this checkout and re-initialize the root.
+    Point the module block at this checkout, import the Container Insights log
+    group, and re-initialize the root.
 
-    If ``terraform init`` fails, put the released source back, so that
-    ``terraform destroy`` in ``terraform_apply`` can still run.
+    If ``terraform init`` fails, put the released source back and drop the
+    import, so that ``terraform destroy`` in ``terraform_apply`` can still run.
 
     :param upgrade_from_version: The release the root was applied with.
+    :param insights: The log group to import.
     """
     _write_module_tf(LOCAL_SOURCE, with_replication=True)
+    insights.write_import(TERRAFORM_DIR, CONTAINER_INSIGHTS_ADDRESS)
     try:
         terraform(TERRAFORM_DIR, "init", "-no-color")
     except CalledProcessError:
+        ContainerInsightsLogGroup.remove_import(TERRAFORM_DIR)
         _write_module_tf(
             _registry_source(upgrade_from_version),
             with_replication=_replicates(upgrade_from_version),
@@ -373,27 +465,6 @@ def _assert_archive_bucket_kept(
         LOG.info("%s keeps its name %s", _describe(archive), bucket_name)
 
 
-def _assert_bucket_module_deletes_nothing(
-    changes: Dict[str, Dict[str, Any]], upgrade_from_version: str
-) -> None:
-    """
-    Fail if the bucket module deletes or replaces anything its upgrade notes don't list.
-
-    :param changes: Output of :func:`_managed_changes`.
-    :param upgrade_from_version: The release the upgrade starts from.
-    """
-    unexpected = [
-        address
-        for address in _deleted(changes, BUCKET_MODULE)
-        if address not in BUCKET_MODULE_ALLOWED_DELETES
-    ]
-    assert not unexpected, (
-        f"Upgrading from {upgrade_from_version}, the bucket module deletes or replaces "
-        "what s3-bucket's upgrade notes don't list:\n"
-        + "\n".join(_describe(changes[address]) for address in unexpected)
-    )
-
-
 def _in_module(module_address: Optional[str], module: str) -> bool:
     """
     Tell whether a resource's module is ``module`` or a module in it.
@@ -405,27 +476,6 @@ def _in_module(module_address: Optional[str], module: str) -> bool:
     if module_address is None:
         return False
     return module_address == module or module_address.startswith(f"{module}.")
-
-
-def _assert_ecs_module_deletes_nothing(
-    changes: Dict[str, Dict[str, Any]], upgrade_from_version: str
-) -> None:
-    """
-    Fail if the plan deletes or replaces anything in the ECS module or the modules in it.
-
-    :param changes: Output of :func:`_managed_changes`.
-    :param upgrade_from_version: The release the upgrade starts from.
-    """
-    deleted = sorted(
-        address
-        for address, change in changes.items()
-        if _in_module(change.get("module_address"), ECS_MODULE)
-        and "delete" in change["change"]["actions"]
-    )
-    assert not deleted, (
-        f"Upgrading from {upgrade_from_version}, the ECS module deletes or replaces:\n"
-        + "\n".join(_describe(changes[address]) for address in deleted)
-    )
 
 
 def _assert_replication_added(
@@ -518,3 +568,159 @@ class HostImagePlan:
             for address, (before, after) in images.items()
             if before != after
         }
+
+
+class UpgradePlan:
+    """
+    What an upgrade plan replaces, destroys and imports, anywhere in the root module.
+    """
+
+    def __init__(self, plan: Dict[str, Any], upgrade_from_version: str):
+        """
+        :param plan: Output of ``terraform show -json``.
+        :param upgrade_from_version: The release the upgrade starts from.
+        """
+        self._changes = _managed_changes(plan)
+        # An import that changes nothing is a no-op, which _managed_changes leaves out.
+        self._imported = {
+            change["address"]
+            for change in plan.get("resource_changes", [])
+            if change["change"].get("importing")
+        }
+        self._upgrade_from_version = upgrade_from_version
+
+    # --- Public methods ---
+
+    def assert_deletes_only(self, allowed: FrozenSet[str]) -> None:
+        """
+        Fail if the plan replaces or destroys anything that ``allowed`` doesn't name.
+
+        :param allowed: Resource addresses the plan may replace or destroy.
+        """
+        unexpected = [address for address in self.deleted() if address not in allowed]
+        assert not unexpected, (
+            f"Upgrading from {self._upgrade_from_version} replaces or destroys:\n"
+            + "\n".join(_describe(self._changes[address]) for address in unexpected)
+        )
+
+    def assert_imports(self, address: str) -> None:
+        """
+        Fail unless the plan imports a resource.
+
+        :param address: The resource's address.
+        """
+        assert (
+            address in self._imported
+        ), f"Upgrading from {self._upgrade_from_version} doesn't import {address}; it imports {sorted(self._imported)}"
+
+    def assert_keeps(self, types: FrozenSet[str]) -> None:
+        """
+        Fail if the plan replaces or destroys any resource of the given types.
+
+        :param types: Resource types, for example ``aws_lb``.
+        """
+        lost = [
+            address
+            for address in self.deleted()
+            if self._changes[address]["type"] in types
+        ]
+        assert not lost, (
+            f"Upgrading from {self._upgrade_from_version} replaces or destroys what the registry must keep:\n"
+            + "\n".join(_describe(self._changes[address]) for address in lost)
+        )
+
+    def deleted(self) -> List[str]:
+        """
+        List what the plan replaces or destroys.
+
+        :return: Addresses whose actions include ``delete``, sorted.
+        """
+        return sorted(
+            address
+            for address, change in self._changes.items()
+            if "delete" in change["change"]["actions"]
+        )
+
+
+class ContainerInsightsLogGroup:
+    """
+    The log group Container Insights writes a cluster's performance events to.
+    ECS creates it when the cluster first reports, unless Terraform has.
+    """
+
+    CREATE_TIMEOUT = 900
+    POLL_INTERVAL = 15
+
+    def __init__(self, logs_client: BaseClient, cluster: str):
+        """
+        :param logs_client: Boto3 CloudWatch Logs client in the region the registry runs in.
+        :param cluster: Name of the ECS cluster.
+        """
+        self._logs_client = logs_client
+        self._cluster = cluster
+
+    # --- Public properties ---
+
+    @property
+    def name(self) -> str:
+        """
+        :return: ``/aws/ecs/containerinsights/<cluster>/performance``.
+        """
+        return f"/aws/ecs/containerinsights/{self._cluster}/performance"
+
+    # --- Public methods ---
+
+    def exists(self) -> bool:
+        """
+        :return: True if the log group exists.
+        """
+        groups = self._logs_client.describe_log_groups(logGroupNamePrefix=self.name)[
+            "logGroups"
+        ]
+        return any(group["logGroupName"] == self.name for group in groups)
+
+    def wait_until_created(
+        self, timeout: int = CREATE_TIMEOUT, poll_interval: int = POLL_INTERVAL
+    ) -> None:
+        """
+        Wait until ECS creates the log group.
+
+        :param timeout: How long to wait, in seconds.
+        :param poll_interval: Seconds between checks.
+        :raise TimeoutError: If the log group doesn't appear in time.
+        """
+        deadline = time.monotonic() + timeout
+        while not self.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"ECS didn't create {self.name} in {timeout} seconds"
+                )
+            LOG.info("Waiting for ECS to create %s", self.name)
+            time.sleep(poll_interval)
+        LOG.info("%s exists", self.name)
+
+    def write_import(self, terraform_dir: str, address: str) -> None:
+        """
+        Write an ``import`` block for the log group into a root module, as a
+        caller does when upgrading.
+
+        :param terraform_dir: Path to the root module.
+        :param address: Address of the log group's resource.
+        """
+        with open(osp.join(terraform_dir, IMPORT_TF), "w", encoding="utf-8") as fp:
+            fp.write(f'import {{\n  to = {address}\n  id = "{self.name}"\n}}\n')
+        # make lint runs terraform fmt -check -recursive, which also reads this generated file.
+        terraform(terraform_dir, "fmt", IMPORT_TF)
+
+    # --- Public static methods ---
+
+    @staticmethod
+    def remove_import(terraform_dir: str) -> None:
+        """
+        Remove the ``import`` block that :meth:`write_import` wrote, if any.
+
+        :param terraform_dir: Path to the root module.
+        """
+        file_path = osp.join(terraform_dir, IMPORT_TF)
+        if osp.isfile(file_path):
+            os.remove(file_path)
