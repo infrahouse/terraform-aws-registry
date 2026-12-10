@@ -84,8 +84,9 @@ hosts' syslog and dmesg stop for a moment on each host.
 **Changed in place:**
 
 - the Container Insights log group, once imported: retention from the 1 day ECS set to 365 days, and tags
-- the hosts' instance profile policy: `ecs:*` and `ec2:Describe*` on every resource are gone, leaving the hosts'
-  log groups
+- the hosts' instance profile policy: `ecs:*` and `ec2:Describe*` on every resource are gone. What stays, or comes
+  from website-pod 6.4.0: log streams in the Tapir log group, `ec2:DescribeTags`, and Amazon Inspector's CIS session
+  calls. `AmazonSSMManagedInstanceCore` stays attached.
 - Tapir's ECS service: `force_delete` and timeouts only. Its task definition stays.
 - the CloudWatch agent's ECS service: the new task definition and `force_delete`
 - the load balancer: `drop_invalid_header_fields` turns on, so it drops HTTP headers with invalid names; and tags.
