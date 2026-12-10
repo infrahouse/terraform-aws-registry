@@ -1,7 +1,9 @@
 # Add your main resources here
 module "ecs" {
-  source  = "registry.infrahouse.com/infrahouse/ecs/aws"
-  version = "6.1.0"
+  source = "registry.infrahouse.com/infrahouse/ecs/aws"
+  # 7.0.0 and later give the hosts' role AWS's AmazonEC2ContainerServiceforEC2Role instead of ecs:* on every
+  # resource, so a host can't read, stop or delete other services' tasks in the account.
+  version = "8.5.2"
   providers = {
     aws     = aws
     aws.dns = aws
@@ -12,16 +14,20 @@ module "ecs" {
   dns_names = [
     var.registry_hostname
   ]
-  docker_image                      = "pacovk/tapir:0.7.0"
-  internet_gateway_id               = data.aws_internet_gateway.main.id
-  load_balancer_subnets             = var.subnets_frontend
-  service_name                      = local.service_name
-  environment                       = var.environment
-  zone_id                           = var.zone_id
-  enable_container_insights         = true
-  enable_cloudwatch_logs            = true
-  task_min_count                    = var.task_min_count
-  task_max_count                    = var.task_max_count
+  docker_image              = "pacovk/tapir:0.7.0"
+  load_balancer_subnets     = var.subnets_frontend
+  service_name              = local.service_name
+  environment               = var.environment
+  zone_id                   = var.zone_id
+  alarm_emails              = var.alarm_emails
+  enable_container_insights = true
+  enable_cloudwatch_logs    = true
+  # The bucket with the load balancer's access logs replicates to the same region as the module archives.
+  replication_region = var.replication_region
+  task_min_count     = var.task_min_count
+  task_max_count     = var.task_max_count
+  # terraform-aws-ecs 7.0.0 lowered the default from 80 to 60. Keep the target the registry scales on.
+  autoscaling_target_cpu_usage      = 80
   on_demand_base_capacity           = var.on_demand_base_capacity
   healthcheck_response_code_matcher = "302"
   container_memory                  = "256"

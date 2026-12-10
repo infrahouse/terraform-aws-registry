@@ -18,6 +18,7 @@ module "registry" {
 
   access_log_force_destroy = true
   replication_region       = local.replication_region
+  alarm_emails             = ["test@example.com"]
 
   cognito_users = [
     {

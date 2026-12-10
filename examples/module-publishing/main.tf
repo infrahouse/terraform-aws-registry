@@ -18,6 +18,7 @@ module "registry" {
   subnets_backend  = var.subnets_backend
   zone_id          = var.zone_id
   cognito_users    = var.cognito_users
+  alarm_emails     = var.alarm_emails
 
   # Module archives are replicated to this region.
   replication_region = var.replication_region
