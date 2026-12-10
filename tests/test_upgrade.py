@@ -67,11 +67,31 @@ CONTAINER_INSIGHTS_ADDRESS = (
     f"{ECS_MODULE}.aws_cloudwatch_log_group.container_insights[0]"
 )
 
-# What the upgrade may replace or destroy: what a rolling refresh of the hosts
-# replaces. The launch template gets a new version, which is an update, and the
-# Auto Scaling group replaces the instances, which aren't in Terraform's state.
-# So nothing may be. A resource added here needs a reason in docs/upgrading.md.
-ALLOWED_DELETES: FrozenSet[str] = frozenset()
+# What the upgrade may replace or destroy, each with the reason. A rolling
+# refresh of the hosts gives the launch template a new version, which is an
+# update, and replaces the instances, which aren't in Terraform's state, so it
+# needs no entry. The entries are the CloudWatch agent daemon, which ships the
+# hosts' syslog and dmesg: terraform-aws-ecs 7.0.0 (commit 41c089b, the one that
+# drops ecs:*) gave it separate task and execution roles, and no input or moved
+# block keeps the old ones. Aleks allowed them on SEC-74. Tapir's own task
+# definition and everything it serves from stay. docs/upgrading.md says the same.
+_CLOUDWATCH_AGENT = (
+    "the ECS module's CloudWatch agent daemon moves to new task and execution roles"
+)
+ALLOWED_DELETES: Dict[str, str] = {
+    f"{ECS_MODULE}.aws_iam_role.cloudwatch_agent_task_role[0]": (
+        f"{_CLOUDWATCH_AGENT}: its task role's name prefix changes"
+    ),
+    f"{ECS_MODULE}.aws_ecs_task_definition.cloudwatch_agent[0]": (
+        f"{_CLOUDWATCH_AGENT}: a new revision with the new roles and config path"
+    ),
+    f"{ECS_MODULE}.aws_iam_role_policy_attachment.cloudwatch_policy_attachment[0]": (
+        f"{_CLOUDWATCH_AGENT}: CloudWatchAgentServerPolicy moves to the new task role"
+    ),
+    f"{ECS_MODULE}.aws_iam_role_policy_attachment.ecs_task_execution_policy[0]": (
+        f"{_CLOUDWATCH_AGENT}: AmazonECSTaskExecutionRolePolicy moves to the new execution role"
+    ),
+}
 
 # What the upgrade must keep whatever ALLOWED_DELETES says: the archives and
 # their index, sign-in, the client secret, and the name, certificate and load
@@ -603,12 +623,16 @@ class UpgradePlan:
 
     # --- Public methods ---
 
-    def assert_deletes_only(self, allowed: FrozenSet[str]) -> None:
+    def assert_deletes_only(self, allowed: Dict[str, str]) -> None:
         """
-        Fail if the plan replaces or destroys anything that ``allowed`` doesn't name.
+        Fail if the plan replaces or destroys anything that ``allowed`` doesn't
+        name, and log why it may replace or destroy what it names.
 
-        :param allowed: Resource addresses the plan may replace or destroy.
+        :param allowed: Map of the addresses the plan may replace or destroy to the reason.
         """
+        for address in self.deleted():
+            if address in allowed:
+                LOG.info("%s: allowed, %s", address, allowed[address])
         unexpected = [address for address in self.deleted() if address not in allowed]
         assert not unexpected, (
             f"Upgrading from {self._upgrade_from_version} replaces or destroys:\n"
