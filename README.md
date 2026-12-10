@@ -40,6 +40,8 @@ replaces it with a managed Cognito user pool and wires everything Tapir needs ar
   reports, and deploy keys
 - IAM roles for GitHub Actions that let a module repository read its deploy key and publish releases
 - Container Insights and CloudWatch Logs with 365-day retention
+- CloudWatch alarms on the load balancer's latency, success rate and unhealthy hosts, emailed to `alarm_emails`
+- ECS hosts whose IAM role has only what the ECS agent needs (AWS's `AmazonEC2ContainerServiceforEC2Role`)
 
 ## Quick Start
 
@@ -58,6 +60,7 @@ module "registry" {
   zone_id          = "Z1234567890ABC"
 
   replication_region = "us-east-1"
+  alarm_emails       = ["ops@example.com"]
 
   cognito_users = [
     {
@@ -101,7 +104,8 @@ Full documentation is available at
   modules
 - [Troubleshooting](https://infrahouse.github.io/terraform-aws-registry/troubleshooting/) — common issues and
   their fixes
-- [Upgrading](https://infrahouse.github.io/terraform-aws-registry/upgrading/) — breaking changes between versions
+- [Upgrading](https://infrahouse.github.io/terraform-aws-registry/upgrading/) — breaking changes between versions,
+  and the `import` block the upgrade to 3.0.0 needs
 
 ## Usage
 
@@ -160,7 +164,7 @@ Full documentation is available at
 | Name | Description | Type | Default | Required |
 |------|-------------|------|---------|:--------:|
 | <a name="input_access_log_force_destroy"></a> [access\_log\_force\_destroy](#input\_access\_log\_force\_destroy) | Destroy S3 bucket with access logs even if non-empty | `bool` | `false` | no |
-| <a name="input_alarm_emails"></a> [alarm\_emails](#input\_alarm\_emails) | Email addresses that get the CloudWatch alarms of the registry's load balancer and ECS service: high latency,<br/>low success rate, unhealthy hosts. AWS SNS emails each address a confirmation link; until someone follows it,<br/>that address gets no alarms. | `list(string)` | n/a | yes |
+| <a name="input_alarm_emails"></a> [alarm\_emails](#input\_alarm\_emails) | Email addresses that get the CloudWatch alarms of the registry's load balancer: high latency, low success<br/>rate, unhealthy hosts. AWS SNS emails each address a confirmation link; until someone follows it, that address<br/>gets no alarms. | `list(string)` | n/a | yes |
 | <a name="input_ami_id"></a> [ami\_id](#input\_ami\_id) | Image ID for the ECS hosts, for example one read from an SSM parameter. It must be an ECS-optimized<br/>Amazon Linux 2023 image or one built from it: the hosts need its ECS agent and Docker.<br/>Null launches the hosts from the newest ECS-optimized Amazon Linux 2023 image that AWS publishes. | `string` | `null` | no |
 | <a name="input_cognito_users"></a> [cognito\_users](#input\_cognito\_users) | List of Cognito users to create with email, full name, and password | <pre>list(<br/>    object(<br/>      {<br/>        email     = string<br/>        full_name = string<br/>      }<br/>    )<br/>  )</pre> | n/a | yes |
 | <a name="input_environment"></a> [environment](#input\_environment) | Environment name (e.g., development, staging, production) | `string` | n/a | yes |

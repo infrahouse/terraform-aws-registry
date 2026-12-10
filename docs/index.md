@@ -28,6 +28,8 @@ replaces it with a managed Cognito user pool and wires everything Tapir needs ar
   reports, and deploy keys
 - IAM roles for GitHub Actions that let a module repository read its deploy key and publish releases
 - Container Insights and CloudWatch Logs with 365-day retention
+- CloudWatch alarms on the load balancer's latency, success rate and unhealthy hosts, emailed to `alarm_emails`
+- ECS hosts whose IAM role has only what the ECS agent needs (AWS's `AmazonEC2ContainerServiceforEC2Role`)
 
 ## Quick Start
 
@@ -46,6 +48,7 @@ module "registry" {
   zone_id          = "Z1234567890ABC"
 
   replication_region = "us-east-1"
+  alarm_emails       = ["ops@example.com"]
 
   cognito_users = [
     {

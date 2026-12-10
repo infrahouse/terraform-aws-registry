@@ -22,6 +22,7 @@ module "registry" {
   zone_id          = aws_route53_zone.example.zone_id
 
   replication_region = "us-east-1"
+  alarm_emails       = ["ops@example.com"]
 
   cognito_users = [
     {
@@ -55,6 +56,7 @@ module "registry" {
   zone_id          = aws_route53_zone.example.zone_id
 
   replication_region = "us-east-1"
+  alarm_emails       = ["ops@example.com"]
 
   cognito_users = [
     {
@@ -139,6 +141,7 @@ module "registry" {
   zone_id          = aws_route53_zone.example.zone_id
 
   replication_region = "us-east-1"
+  alarm_emails       = ["ops@example.com"]
 
   cognito_users = [
     {
@@ -169,6 +172,7 @@ module "registry" {
   zone_id          = aws_route53_zone.example.zone_id
 
   replication_region = "us-east-1"
+  alarm_emails       = ["ops@example.com"]
 
   task_min_count          = 2
   task_max_count          = 2

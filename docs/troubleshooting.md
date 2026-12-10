@@ -28,15 +28,25 @@ Error: creating Amazon DynamoDB Table (DeployKeys): ... ResourceInUseException: 
 The table names are fixed, so the account and region can hold only one registry. Deploy the second registry in
 another region or account, or remove the old tables if nothing uses them any more.
 
-### No Internet Gateway Found
+### The Load Balancer Can't Be Created: No Internet Gateway
+
+The load balancer is internet-facing, so AWS refuses to create it in subnets of a VPC without an internet
+gateway. Check that `subnets_frontend` are the public subnets of a VPC with one attached.
+
+### The Container Insights Log Group Already Exists
 
 ```text
-Error: no matching EC2 Internet Gateway found
-  with module.registry.data.aws_internet_gateway.main
+Error: creating CloudWatch Logs Log Group (/aws/ecs/containerinsights/<service_name>/performance): ...
+ResourceAlreadyExistsException: The specified log group already exists
 ```
 
-The module looks up the internet gateway attached to the VPC of the first subnet in `subnets_frontend`. Check that
-the subnets are the public subnets of a VPC with an internet gateway.
+Since 3.0.0 the module manages the log group Container Insights writes to. Releases before it left that to ECS,
+which created the group when the cluster first reported. Import it, as [Upgrading](upgrading.md#to-300)
+describes. If the cluster is gone and you don't need the group's events, delete the group instead:
+
+```bash
+aws logs delete-log-group --log-group-name /aws/ecs/containerinsights/<service_name>/performance
+```
 
 ### The Plan Changes the Launch Template When Nothing Else Changed
 

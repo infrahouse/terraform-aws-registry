@@ -7,8 +7,8 @@ that downloads it.
 
 - **Terraform** `~> 1.9` and the **AWS provider** `~> 6.0`
 - **A second AWS region** for the replica of the module archive bucket (`replication_region`)
-- **A VPC** with an internet gateway attached. The module looks the gateway up from the VPC of the first
-  frontend subnet.
+- **A VPC** with an internet gateway attached. The load balancer is internet-facing, and AWS refuses to create
+  one in a VPC without a gateway.
 - **Public subnets** for the load balancer, in at least two availability zones
 - **Private subnets with outbound internet access** (a NAT gateway) for the ECS container instances. They pull
   the Tapir image from Docker Hub and talk to Cognito, S3, DynamoDB, and Secrets Manager.
@@ -46,6 +46,7 @@ module "registry" {
   zone_id          = "Z1234567890ABC"
 
   replication_region = "us-east-1"
+  alarm_emails       = ["ops@example.com"]
 
   cognito_users = [
     {
@@ -67,6 +68,9 @@ terraform apply
 
 The first apply takes several minutes: ACM validates the certificate through DNS, the Auto Scaling group launches
 the container instances, and ECS starts the Tapir tasks.
+
+AWS SNS emails each address in `alarm_emails` a link to confirm its subscription to the registry's alarms. Until
+someone follows it, that address gets no alarms.
 
 ## Step 2: Sign In
 
