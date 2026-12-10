@@ -7,7 +7,7 @@ provider "aws" {
 # https://github.com/infrahouse/terraform-aws-gh-identity-provider
 module "registry" {
   source  = "registry.infrahouse.com/infrahouse/registry/aws"
-  version = "2.1.0"
+  version = "2.2.0"
 
   providers = {
     aws = aws
