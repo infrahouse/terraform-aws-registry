@@ -11,19 +11,17 @@ module again.
 """
 
 import json
-import os
 from os import path as osp
 from subprocess import PIPE, CalledProcessError, run
-import time
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 import pytest
-from botocore.client import BaseClient
 from pytest_infrahouse import terraform_apply
 
 from tests.conftest import LOG
 from tests.helpers import (
     SERVICE_NAME,
+    ContainerInsightsLogGroup,
     EcsImages,
     prepare_registry_root,
     replica_region_for,
@@ -324,7 +322,7 @@ def _write_module_tf(
 
 
 def _switch_to_local_source(
-    upgrade_from_version: str, insights: "ContainerInsightsLogGroup"
+    upgrade_from_version: str, insights: ContainerInsightsLogGroup
 ) -> None:
     """
     Point the module block at this checkout, import the Container Insights log
@@ -337,11 +335,11 @@ def _switch_to_local_source(
     :param insights: The log group to import.
     """
     _write_module_tf(LOCAL_SOURCE, with_replication=True, with_alarm_emails=True)
-    insights.write_import(TERRAFORM_DIR, CONTAINER_INSIGHTS_ADDRESS)
+    insights.write_import(TERRAFORM_DIR, IMPORT_TF, CONTAINER_INSIGHTS_ADDRESS)
     try:
         terraform(TERRAFORM_DIR, "init", "-no-color")
     except CalledProcessError:
-        ContainerInsightsLogGroup.remove_import(TERRAFORM_DIR)
+        ContainerInsightsLogGroup.remove_import(TERRAFORM_DIR, IMPORT_TF)
         _write_module_tf(
             _registry_source(upgrade_from_version),
             with_replication=_replicates(upgrade_from_version),
@@ -648,87 +646,3 @@ class UpgradePlan:
             for address, change in self._changes.items()
             if "delete" in change["change"]["actions"]
         )
-
-
-class ContainerInsightsLogGroup:
-    """
-    The log group Container Insights writes a cluster's performance events to.
-    ECS creates it when the cluster first reports, unless Terraform has.
-    """
-
-    CREATE_TIMEOUT = 900
-    POLL_INTERVAL = 15
-
-    def __init__(self, logs_client: BaseClient, cluster: str):
-        """
-        :param logs_client: Boto3 CloudWatch Logs client in the region the registry runs in.
-        :param cluster: Name of the ECS cluster.
-        """
-        self._logs_client = logs_client
-        self._cluster = cluster
-
-    # --- Public properties ---
-
-    @property
-    def name(self) -> str:
-        """
-        :return: ``/aws/ecs/containerinsights/<cluster>/performance``.
-        """
-        return f"/aws/ecs/containerinsights/{self._cluster}/performance"
-
-    # --- Public methods ---
-
-    def exists(self) -> bool:
-        """
-        :return: True if the log group exists.
-        """
-        groups = self._logs_client.describe_log_groups(logGroupNamePrefix=self.name)[
-            "logGroups"
-        ]
-        return any(group["logGroupName"] == self.name for group in groups)
-
-    def wait_until_created(
-        self, timeout: int = CREATE_TIMEOUT, poll_interval: int = POLL_INTERVAL
-    ) -> None:
-        """
-        Wait until ECS creates the log group.
-
-        :param timeout: How long to wait, in seconds.
-        :param poll_interval: Seconds between checks.
-        :raise TimeoutError: If the log group doesn't appear in time.
-        """
-        deadline = time.monotonic() + timeout
-        while not self.exists():
-            if time.monotonic() >= deadline:
-                raise TimeoutError(
-                    f"ECS didn't create {self.name} in {timeout} seconds"
-                )
-            LOG.info("Waiting for ECS to create %s", self.name)
-            time.sleep(poll_interval)
-        LOG.info("%s exists", self.name)
-
-    def write_import(self, terraform_dir: str, address: str) -> None:
-        """
-        Write an ``import`` block for the log group into a root module, as a
-        caller does when upgrading.
-
-        :param terraform_dir: Path to the root module.
-        :param address: Address of the log group's resource.
-        """
-        with open(osp.join(terraform_dir, IMPORT_TF), "w", encoding="utf-8") as fp:
-            fp.write(f'import {{\n  to = {address}\n  id = "{self.name}"\n}}\n')
-        # make lint runs terraform fmt -check -recursive, which also reads this generated file.
-        terraform(terraform_dir, "fmt", IMPORT_TF)
-
-    # --- Public static methods ---
-
-    @staticmethod
-    def remove_import(terraform_dir: str) -> None:
-        """
-        Remove the ``import`` block that :meth:`write_import` wrote, if any.
-
-        :param terraform_dir: Path to the root module.
-        """
-        file_path = osp.join(terraform_dir, IMPORT_TF)
-        if osp.isfile(file_path):
-            os.remove(file_path)

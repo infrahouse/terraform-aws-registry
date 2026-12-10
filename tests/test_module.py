@@ -10,7 +10,13 @@ from pytest_infrahouse import terraform_apply
 from tests.conftest import (
     LOG,
 )
-from tests.helpers import ENVIRONMENT, SERVICE_NAME, EcsImages, prepare_registry_root
+from tests.helpers import (
+    ENVIRONMENT,
+    SERVICE_NAME,
+    ContainerInsightsLogGroup,
+    EcsImages,
+    prepare_registry_root,
+)
 from tests.host_role import HostRoles
 from tests.tapir import Tapir
 
@@ -242,6 +248,9 @@ def test_module(
         test_role_arn,
         extra_tfvars={"ami_id": ami_id},
     )
+    ContainerInsightsLogGroup(
+        boto3_session.client("logs", region_name=aws_region), SERVICE_NAME
+    ).delete_leftover()
 
     with terraform_apply(
         terraform_dir,
